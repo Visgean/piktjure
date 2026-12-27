@@ -1,0 +1,9 @@
+node_modules/
+web/dist/*
+!web/dist/.keep
+*.sqlite*
+/piktjure
+__pycache__/
+.env
+/web/public/land.json
+/web/.test/

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser access · Piktjure</title>{{if .Code}}<meta http-equiv="refresh" content="2">{{end}}
+<style>
+:root{color-scheme:light dark;font:16px system-ui,sans-serif}
+body{margin:0;display:grid;place-items:center;min-height:100dvh;background:light-dark(#f4f5f8,#171719)}
+form{width:min(310px,78vw);padding:32px;border-radius:22px;background:light-dark(white,#262629);box-shadow:0 12px 45px #0001}
+h1{font-size:26px;letter-spacing:-1px;margin:0 0 24px;display:flex;align-items:center;gap:12px}
+h1:before{content:"";width:32px;height:32px;border-radius:50%;background:conic-gradient(#ff644a,#ffb600,#e0d400,#48c667,#00b9d1,#477eff,#ad61ff,#fc4a92,#ff644a);mask:radial-gradient(circle,transparent 23%,black 26%)}
+button{box-sizing:border-box;font:inherit;width:100%;padding:12px;margin-top:8px;border:1px solid #8886;border-radius:10px}
+button{color:white;background:#066bd6;font-weight:600;cursor:pointer;margin-top:18px;border:0}
+p{font-size:14px;line-height:1.55}code{display:block;text-align:center;padding:16px;background:#8882;border-radius:12px;font:600 24px monospace;letter-spacing:3px}
+</style></head><body>
+<form method="post" action="{{if .Code}}/logout{{else}}/login?next={{.Next}}{{end}}">
+<h1>Piktjure</h1>
+{{if .Code}}
+<p>In the terminal running Piktjure, type <strong>approve</strong> followed by this code.</p>
+<code>{{.Code}}</code>
+<p>Waiting for approval… This page will open automatically. The code expires after five minutes.</p>
+<button type="submit">Cancel request</button>
+{{else}}
+<p>Ask the server owner to approve this browser for 30 days.</p>
+<button type="submit">Request access</button>
+{{end}}
+</form></body></html>
