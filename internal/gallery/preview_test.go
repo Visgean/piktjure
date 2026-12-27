@@ -72,8 +72,9 @@ func TestPreviewCacheAndBackfill(t *testing.T) {
 			t.Fatal(cached.Code)
 		}
 	}
-	if w := get("original?inline=1", ""); w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal(w.Header())
+	inline := get("original?inline=1", "")
+	if inline.Header().Get("Cache-Control") != "no-store" || inline.Header().Get("Content-Disposition") != "inline" || !bytes.Equal(inline.Body.Bytes(), get("original", "").Body.Bytes()) {
+		t.Fatal("expected unchanged original JPEG", inline.Header())
 	}
 }
 
@@ -130,5 +131,29 @@ func TestViewerNeighbors(t *testing.T) {
 				t.Fatalf("%s: %v", tc.query, rows)
 			}
 		}
+	}
+}
+
+func TestZoomUsesLargestEmbeddedRender(t *testing.T) {
+	cfg := fixture(t)
+	g, e := Open(cfg)
+	must(t, e)
+	defer g.Close()
+	f, e := os.CreateTemp(t.TempDir(), "photo-*.raf")
+	must(t, e)
+	defer f.Close()
+	for _, width := range []int{160, 2450, 640} {
+		must(t, jpeg.Encode(f, image.NewGray(image.Rect(0, 0, width, 150)), nil))
+	}
+	info, e := f.Stat()
+	must(t, e)
+	_, e = f.Seek(0, 0)
+	must(t, e)
+	w := httptest.NewRecorder()
+	must(t, g.fullPhoto(w, httptest.NewRequest("GET", "/", nil), f, info))
+	cfgJPEG, e := jpeg.DecodeConfig(w.Body)
+	must(t, e)
+	if cfgJPEG.Width != 2450 || cfgJPEG.Height != 150 {
+		t.Fatal(cfgJPEG)
 	}
 }

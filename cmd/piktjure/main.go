@@ -20,7 +20,8 @@ func main() {
 	home, _ := os.UserHomeDir()
 	cache, _ := os.UserCacheDir()
 	var cfg gallery.Config
-	flag.StringVar(&cfg.Root, "root", filepath.Join(home, "Dropbox", "Photos"), "read-only library")
+	flag.StringVar(&cfg.Root, "root", filepath.Join(home, "Dropbox", "Photos"), "photo library")
+	flag.StringVar(&cfg.Processing, "processing", filepath.Join(home, "Dropbox", "Cargas de cámara"), "phone upload inbox (empty to disable)")
 	flag.StringVar(&cfg.Data, "data", filepath.Join(home, ".local", "share", "piktjure"), "local state")
 	flag.StringVar(&cfg.Cache, "cache", filepath.Join(cache, "piktjure"), "derivative cache")
 	flag.StringVar(&cfg.Cities, "cities", "auto", "local cities CSV for place matching (auto or empty to disable)")
@@ -31,6 +32,7 @@ func main() {
 	flag.BoolVar(&cfg.GPU, "gpu", true, "try OpenCL GPU image resizing while active")
 	flag.IntVar(&cfg.Workers, "workers", min(16, runtime.GOMAXPROCS(0)), "total concurrent River jobs across all photo tasks")
 	flag.DurationVar(&cfg.Interval, "interval", 10*time.Minute, "full reconciliation interval")
+	flag.StringVar(&cfg.PublicOrigin, "public-origin", "", "exact HTTPS origin served by a trusted reverse proxy")
 	bind := flag.String("bind", "0.0.0.0", "IPv4 address to listen on")
 	approve := flag.String("approve", "", "approve the code displayed in a browser and exit")
 	revoke := flag.Bool("revoke-all", false, "sign out all browsers and cancel pending requests")

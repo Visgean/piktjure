@@ -4,6 +4,7 @@ export const base = '/api/v1/';
 export const client = new QueryClient({
   defaultOptions: {
     queries: {
+      networkMode:'always',
       retry: 1,
       staleTime: 15000,
       refetchOnWindowFocus: false
@@ -11,6 +12,7 @@ export const client = new QueryClient({
   }
 });
 export async function api<T>(url: string, body?: unknown, signal?: AbortSignal, priority: RequestPriority = 'auto'): Promise<T> {
+  if(body!==undefined && !navigator.onLine) throw Error('Reconnect to make changes.')
   const res = await fetch(base + url, body === undefined ? {signal, priority} : {
     method: 'POST',
     headers: {
@@ -38,6 +40,7 @@ export async function post(url: string, body: unknown = {}) {
   }
 }
 export type Photo = {
+  duration:number|null; codec:string|null; paired?:number;
   id: number;
   path: string;
   folder: string;
@@ -115,30 +118,34 @@ async function revealDetail(event: React.SyntheticEvent<HTMLImageElement>, decod
   decoded?.({width: image.naturalWidth, height: image.naturalHeight});
 }
 
+export function FullPhoto({src}:{src:string}){
+  return <img key={src} className="detail" src={src} alt="" decoding="async" fetchPriority="high"
+    onLoad={event=>void revealDetail(event)}/>
+}
+
 export function Picture({
-  id,
-  large = false, lazy = false, detail = false, original = false, prefetch = false, onDecoded
+  id, viewport,
+  large = false, lazy = false, detail = false, prefetch = false, onDecoded
 }: {
-  id: number;
-  large?: boolean; lazy?: boolean; detail?: boolean; original?: boolean; prefetch?: boolean; onDecoded?: Decoded;
+  id: number; viewport?:string;
+  large?: boolean; lazy?: boolean; detail?: boolean; prefetch?: boolean; onDecoded?: Decoded;
 }) {
   const [attempt, retry] = React.useState(0);
   const [broken, set] = React.useState(false);
   React.useEffect(() => {
     set(false);
     retry(0);
-  }, [id, large, original]);
+  }, [id, large]);
   React.useEffect(() => {
-    if (original || !broken || attempt >= 7) return;
+    if (!broken || attempt >= 7) return;
     const t = setTimeout(() => {
       retry(x => x + 1);
       set(false);
     }, Math.min(8000, 400 * 2 ** attempt));
     return () => clearTimeout(t);
-  }, [broken, attempt, original]);
-  if (broken && original) return null;
+  }, [broken, attempt]);
   if (broken) return <span className="pending">{attempt >= 7 ? 'Unavailable' : 'Developing…'}</span>;
-  const src = base + 'photos/' + id + (original ? '/original?inline=1' : large ? '/preview' : '/thumb');
+  const src = base + 'photos/' + id + (large ? '/preview'+(viewport?'?'+viewport:'') : '/thumb');
   return <img key={src} src={src} alt="" loading={lazy ? "lazy" : "eager"}
     className={detail ? "detail" : undefined}
     fetchPriority={prefetch ? "low" : large ? "high" : detail ? "low" : "auto"}

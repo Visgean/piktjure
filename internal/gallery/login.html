@@ -1,6 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Browser access · Piktjure</title>{{if .Code}}<meta http-equiv="refresh" content="2">{{end}}
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Piktjure">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171719">
+<title>Browser access · Piktjure</title>{{if .Code}}<meta http-equiv="refresh" content="2">{{else}}<script defer src="/resume.js"></script>{{end}}
 <style>
 :root{color-scheme:light dark;font:16px system-ui,sans-serif}
 body{margin:0;display:grid;place-items:center;min-height:100dvh;background:light-dark(#f4f5f8,#171719)}
@@ -19,7 +22,7 @@ p{font-size:14px;line-height:1.55}code{display:block;text-align:center;padding:1
 <p>Waiting for approval… This page will open automatically. The code expires after five minutes.</p>
 <button type="submit">Cancel request</button>
 {{else}}
-<p>Ask the server owner to approve this browser for 30 days.</p>
+<p>Ask the server owner to approve this browser for one year.</p>
 <button type="submit">Request access</button>
 {{end}}
 </form></body></html>

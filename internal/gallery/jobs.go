@@ -70,7 +70,7 @@ func (g *Gallery) process(ctx context.Context, k, id string) (update, error) {
 				return e
 			}
 			if len(matches) == 0 {
-				if g.Models != "" {
+				if g.Models != "" && !isVideo(p) {
 					if e = c.exec("INSERT OR IGNORE INTO jobs(kind,target,model) VALUES('analysis',?,?)", id, g.modelVersion); e != nil {
 						return e
 					}
@@ -106,13 +106,40 @@ func (g *Gallery) process(ctx context.Context, k, id string) (update, error) {
 			}
 			return c.exec("DELETE FROM assets WHERE id=?", id)
 		}
-	case "metadata", "thumb", "preview", "analysis":
+	case "metadata", "thumb", "preview", "analysis", "transcode", "rendition":
 		file, e := g.root.Open(p)
 		if e != nil {
 			return nil, e
 		}
 		defer file.Close()
-		media, e := openMedia(file, k != "metadata")
+		if k == "transcode" || k == "rendition" {
+			if k == "transcode" {
+				if !isVideo(p) {
+					return nil, errors.New("not a movie")
+				}
+				e = g.encodeMovie(ctx, file, g.variant(id, 1920, true), 1920)
+			} else {
+				e = g.prepareViews(ctx, id, file, int(f.num("width")), int(f.num("height")), isVideo(p))
+			}
+			if e != nil {
+				return nil, e
+			}
+			save = func(conn) error { return nil }
+			break
+		}
+		var media *media
+		if isVideo(p) {
+			if k == "analysis" {
+				return nil, nil
+			}
+			if k == "metadata" {
+				media, e = probeMovie(ctx, file)
+			} else {
+				media, e = g.poster(ctx, file, posterSize(k))
+			}
+		} else {
+			media, e = openMedia(file, k != "metadata")
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -156,6 +183,11 @@ func (g *Gallery) process(ctx context.Context, k, id string) (update, error) {
 			}
 			a["screenshot_exif"] = flag(screenshotComment(media.raw.str("UserComment")))
 			save = func(c conn) error {
+				if isVideo(p) {
+					if e := c.exec("UPDATE videos SET duration=?,codec=?,audio=? WHERE asset=?", media.raw["Duration"], media.raw["Codec"], media.raw["Audio"], id); e != nil {
+						return e
+					}
+				}
 				keys := strings.Fields("taken source camera make lens iso focal aperture shutter width height lat lon exif screenshot_exif")
 				args := []any{}
 				for _, key := range keys {

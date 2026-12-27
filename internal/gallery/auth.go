@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 //go:embed login.html
@@ -23,7 +25,8 @@ var loginPage string
 var loginTemplate = template.Must(template.New("login").Parse(loginPage))
 
 const cookieName = "piktjure_session"
-const sessionSeconds = 30 * 24 * 60 * 60
+const renewalWindow = 30 * 24 * 60 * 60
+const sessionSeconds = 365 * 24 * 60 * 60
 const requestSeconds = 5 * 60
 
 type sessionCheckKey struct{}
@@ -33,8 +36,20 @@ func digest(token string) []byte {
 	return sum[:]
 }
 
-func sessionCookie(w http.ResponseWriter, r *http.Request, token string, age int) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: age})
+func publicOrigin(raw string) (string, error) {
+	u, e := url.Parse(raw)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || strings.Contains(u.Host, "*") || raw != "https://"+u.Host && raw != "https://"+u.Host+"/" {
+		return "", errors.New("public-origin must be an exact HTTPS origin without a path")
+	}
+	return "https://" + u.Host, nil
+}
+
+func (g *Gallery) secure(r *http.Request) bool {
+	return r.TLS != nil || g.PublicOrigin == "https://"+r.Host
+}
+
+func (g *Gallery) sessionCookie(w http.ResponseWriter, r *http.Request, token string, age int) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, Secure: g.secure(r), SameSite: http.SameSiteStrictMode, MaxAge: age})
 }
 
 func approve(d *db, code string) error {
@@ -76,7 +91,7 @@ func (g *Gallery) access(token string) (row, error) {
 	if token == "" {
 		return nil, nil
 	}
-	rows, e := g.read.query("SELECT code,approved FROM browser_access WHERE digest=? AND expires>unixepoch()", digest(token))
+	rows, e := g.read.query("SELECT code,approved,expires FROM browser_access WHERE digest=? AND expires>unixepoch()", digest(token))
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
@@ -116,7 +131,7 @@ func (g *Gallery) requestAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	log.Printf("Browser requesting access from %s. To allow it, type approve followed by the code shown in your browser.", peer)
-	sessionCookie(w, r, token, requestSeconds)
+	g.sessionCookie(w, r, token, requestSeconds)
 	http.Redirect(w, r, galleryReturn(r.URL.Query().Get("next")), http.StatusSeeOther)
 }
 
@@ -131,7 +146,7 @@ func (g *Gallery) redeem(w http.ResponseWriter, r *http.Request, token string) {
 		return
 	}
 	if len(rows) == 1 {
-		sessionCookie(w, r, fresh, sessionSeconds)
+		g.sessionCookie(w, r, fresh, sessionSeconds)
 	}
 	http.Redirect(w, r, galleryReturn(r.URL.RequestURI()), http.StatusSeeOther)
 }
@@ -155,17 +170,29 @@ func (g *Gallery) Handler(web fs.FS) http.Handler {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		if !validHost(r) {
+		if !validHost(r) && g.PublicOrigin != "https://"+r.Host {
 			http.Error(w, "invalid host", 403)
 			return
 		}
-		if r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host {
+		origin := "http://" + r.Host
+		if g.secure(r) {
+			origin = "https://" + r.Host
+		}
+		cross := r.Header.Get("Sec-Fetch-Site") == "cross-site"
+		if (cross && !(r.Method == "GET" && galleryPath(r.URL.Path) && r.Header.Get("Sec-Fetch-Mode") == "navigate")) || r.Header.Get("Origin") != "" && r.Header.Get("Origin") != origin {
 			http.Error(w, "invalid origin", 403)
 			return
 		}
 
+		if r.Method == "GET" && web != nil {
+			switch r.URL.Path {
+			case "/sw.js", "/resume.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png":
+				app.ServeHTTP(w, r)
+				return
+			}
+		}
 		token := ""
-		if cookie, e := r.Cookie(cookieName); e == nil {
+		if cookie, e := r.Cookie(cookieName); e == nil && !cross {
 			token = cookie.Value
 		}
 		if r.URL.Path == "/logout" && r.Method == "POST" {
@@ -173,7 +200,7 @@ func (g *Gallery) Handler(web fs.FS) http.Handler {
 				http.Error(w, "Cannot sign out", 500)
 				return
 			}
-			sessionCookie(w, r, "", -1)
+			g.sessionCookie(w, r, "", -1)
 			w.Header().Set("Clear-Site-Data", `"cache"`)
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
@@ -197,12 +224,38 @@ func (g *Gallery) Handler(web fs.FS) http.Handler {
 					g.redeem(w, r, token)
 					return
 				}
+				w.Header().Set("X-Piktjure-Login", "1")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				_ = loginTemplate.Execute(w, struct{ Code, Next string }{access.str("code"), r.URL.RequestURI()})
 				return
 			}
 			http.Error(w, "Browser approval required", 401)
 			return
+		}
+		if r.Method == "GET" {
+			// Renew on foreground visits only. This also upgrades existing
+			// 30-day sessions without writing on every thumbnail request.
+			if (galleryPath(r.URL.Path) || r.URL.Path == prefix+"session") && access.num("expires") <= time.Now().Unix()+renewalWindow {
+				rows, err := g.write.query(`UPDATE browser_access SET expires=unixepoch()+?
+                    WHERE digest=? AND approved=1 AND code IS NULL AND expires>unixepoch()
+                    RETURNING expires`, sessionSeconds, digest(token))
+				if err != nil {
+					http.Error(w, "Session renewal unavailable", 503)
+					return
+				}
+				if len(rows) == 0 {
+					http.Error(w, "Browser approval required", 401)
+					return
+				}
+				access["expires"] = rows[0].num("expires")
+				g.sessionCookie(w, r, token, sessionSeconds)
+			}
+			w.Header().Set("X-Piktjure-Cache", fmt.Sprintf("%x", digest("offline:" + token)[:16]))
+			w.Header().Set("X-Piktjure-Expires", fmt.Sprint(access.num("expires")))
+			if r.URL.Path == prefix+"session" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		if r.URL.Path == prefix+"events" {
 			r = r.WithContext(context.WithValue(r.Context(), sessionCheckKey{}, func() bool {

@@ -35,7 +35,7 @@ export function DateRail({sections,height,start,seek}:Props){
  const monthPeak=useMemo(()=>Math.max(1,...sections.map(s=>s.n)),[sections])
  const markers=useMemo(()=>yearMarkers(years,rows),[years,rows])
  return <div className="rail-anchor">
-  <div className="date-rail" style={{height}} role="slider" tabIndex={0}
+  <div className="date-rail" data-active={pointer!==undefined||undefined} style={{height}} role="slider" tabIndex={0}
    aria-label="Browse by year and month" aria-orientation="vertical"
    aria-valuemin={1} aria-valuemax={sections.length} aria-valuenow={current+1}
    aria-valuetext={periodTitle(visible.period)+', '+count(visible.n)+(visible.period?', '+count(active.total)+' in '+active.label:'')}

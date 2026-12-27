@@ -77,6 +77,9 @@ func (g *Gallery) buildFilter(q url.Values, assetsOnly bool) (filter, error) {
 			}
 		}
 	}
+	if q.Get("media") == "video" {
+		f.add("a.id IN (SELECT asset FROM videos)")
+	}
 	if q.Has("screenshot") {
 		f.add("a.screenshot=?", flag(q.Get("screenshot") == "1" || q.Get("screenshot") == "true"))
 	}
@@ -166,7 +169,8 @@ func intParam(q url.Values, key string, def, low, high int) int {
 	return max(low, min(high, n))
 }
 
-const fields = "a.id,taken,source,camera,lens,make,iso,focal,aperture,shutter,width,height,lat,lon,category,screenshot,thumb,preview,f.path,f.folder,f.size,f.public,f.description,f.alt"
+const videoFields = "(SELECT duration FROM videos WHERE asset=a.id) duration,(SELECT codec FROM videos WHERE asset=a.id) codec"
+const fields = "a.id," + videoFields + ",taken,source,camera,lens,make,iso,focal,aperture,shutter,width,height,lat,lon,category,screenshot,thumb,preview,f.path,f.folder,f.size,f.public,f.description,f.alt"
 
 func (g *Gallery) photos(q url.Values) ([]row, error) {
 	return g.photoRows(q, fields)

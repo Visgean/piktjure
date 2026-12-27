@@ -249,11 +249,6 @@ func orient(src *image.RGBA, o int) *image.RGBA {
 	return dst
 }
 func (g *Gallery) writeJPEG(img image.Image, id, kind string) error {
-	tmp, e := os.CreateTemp(g.Cache, ".image-")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(tmp.Name())
 	quality := 84
 	if kind == "tiny" {
 		quality = 60
@@ -261,6 +256,14 @@ func (g *Gallery) writeJPEG(img image.Image, id, kind string) error {
 	if kind == "preview" {
 		quality = 85
 	}
+	return g.jpegFile(img, g.cache(id, kind), quality)
+}
+func (g *Gallery) jpegFile(img image.Image, name string, quality int) error {
+	tmp, e := os.CreateTemp(g.Cache, ".image-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(tmp.Name())
 	e = jpeg.Encode(tmp, img, &jpeg.Options{Quality: quality})
 	closeErr := tmp.Close()
 	if e != nil {
@@ -269,5 +272,5 @@ func (g *Gallery) writeJPEG(img image.Image, id, kind string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp.Name(), g.cache(id, kind))
+	return os.Rename(tmp.Name(), name)
 }

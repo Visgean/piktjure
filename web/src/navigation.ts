@@ -1,4 +1,4 @@
-export const pages=['Timeline','Cameras','Folders','Public','Screenshots','Map','Equipment','Collections','People','Tasks','Settings']
+export const pages=['Timeline','Cameras','Videos','Folders','Public','Screenshots','Map','Equipment','Collections','People','Processing','Trash','Tasks','Settings']
 const paths=pages.map(page=>page==='Timeline'?'photos':page.toLowerCase())
 
 export function galleryPath(page:string,filters:URLSearchParams,id?:number){
@@ -64,7 +64,7 @@ export function remember(key:string,position:Position){
 }
 
 export type GridGeometry={
- sections:{top:number,height:number,n:number,period:string|null}[]
+ sections:{top:number,height:number,n:number,period:string|null,firstCol?:number}[]
  origin:number,cols:number,rowHeight:number,heading:number
 }
 
@@ -75,13 +75,13 @@ export function capturePosition(top:number,grid?:GridGeometry):Position{
  if(!s)return {top}
  const into=y-s.top-grid.heading
  const row=Math.max(0,Math.floor(into/grid.rowHeight))
- return {top,period:s.period??'undated',item:row*grid.cols,offset:into-row*grid.rowHeight}
+ return {top,period:s.period??'undated',item:Math.max(0,row*grid.cols-(s.firstCol??0)),offset:into-row*grid.rowHeight}
 }
 
 export function restorePosition(saved:Position,grid?:GridGeometry){
  if(!grid||saved.item===undefined||!Number.isFinite(saved.item)||!Number.isFinite(saved.offset))return saved.top
  const s=grid.sections.find(s=>(s.period??'undated')===saved.period)
  if(!s)return saved.top
- const row=Math.floor(Math.min(s.n-1,saved.item)/grid.cols)
+ const row=Math.floor((Math.min(s.n-1,saved.item)+(s.firstCol??0))/grid.cols)
  return grid.origin+s.top+grid.heading+row*grid.rowHeight+Math.min(grid.rowHeight-1,saved.offset!)
 }

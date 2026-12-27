@@ -42,5 +42,8 @@ func (g *Gallery) maintain() error {
 			return e
 		}
 	}
+	if e := g.trimVariants(); e != nil {
+		return e
+	}
 	return g.write.exec("PRAGMA optimize")
 }

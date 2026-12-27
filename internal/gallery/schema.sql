@@ -77,3 +77,22 @@ CREATE INDEX IF NOT EXISTS place_history ON asset_places(observed DESC,asset DES
 CREATE INDEX IF NOT EXISTS place_months ON asset_places(period,location);
 CREATE TABLE IF NOT EXISTS place_summary(period TEXT,location INTEGER,screen INTEGER,n INTEGER,
  PRIMARY KEY(period,location,screen));
+
+CREATE TABLE IF NOT EXISTS review(
+ id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+ base TEXT NOT NULL, path TEXT NOT NULL, stamp TEXT NOT NULL,
+ state TEXT NOT NULL, due INTEGER DEFAULT 0, target TEXT DEFAULT '',
+ digest TEXT DEFAULT '', error TEXT DEFAULT '');
+CREATE UNIQUE INDEX IF NOT EXISTS review_mark ON review(base,path,stamp) WHERE state IN ('green','red');
+CREATE INDEX IF NOT EXISTS review_due ON review(state,due);
+CREATE TABLE IF NOT EXISTS review_moves(id TEXT PRIMARY KEY,op TEXT,dest TEXT,digest TEXT);
+
+CREATE TABLE IF NOT EXISTS videos(
+ asset INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+ duration REAL DEFAULT 0,codec TEXT DEFAULT '',audio TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS viewports(
+ width INTEGER,height INTEGER,views INTEGER NOT NULL DEFAULT 0,last INTEGER,
+ PRIMARY KEY(width,height));
+CREATE TABLE IF NOT EXISTS view_recent(
+ asset INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,last INTEGER);
+CREATE INDEX IF NOT EXISTS viewed_at ON view_recent(last DESC);

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -20,7 +21,7 @@ const prefix = "/api/v1/"
 // unknown API paths keep their normal error responses.
 func galleryPath(path string) bool {
 	switch path {
-	case "/", "/photos", "/folders", "/cameras", "/public", "/screenshots", "/map", "/equipment", "/collections", "/people", "/tasks", "/settings":
+	case "/", "/photos", "/videos", "/folders", "/cameras", "/public", "/screenshots", "/map", "/equipment", "/collections", "/people", "/tasks", "/settings", "/processing", "/trash":
 		return true
 	}
 	if strings.HasPrefix(path, "/folders/") {
@@ -92,6 +93,10 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 			}
 		}
 		switch path {
+		case "viewport":
+			return g.recordView(a)
+		case "review":
+			return g.reviewAction(a)
 		case "display":
 			return g.saveDisplay(a)
 		case "index/rescan":
@@ -152,6 +157,12 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, nil
 	}
 	switch path {
+	case "review":
+		return g.reviewList(q.Get("view"))
+	case "review/image":
+		return nil, g.reviewImage(w, r)
+	case "viewports":
+		return g.read.query("SELECT width,height,views FROM viewports ORDER BY views DESC,last DESC LIMIT 10")
 	case "openapi.json":
 		return specification(), nil
 	case "display":
@@ -220,13 +231,16 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 		if len(parts) == 3 {
 			k = parts[2]
 		}
+		if k == "video" {
+			return nil, g.playVideo(w, r, id)
+		}
 		if k == "thumb" || k == "thumbnail" || k == "preview" || k == "original" {
 			if k == "thumbnail" {
 				k = "thumb"
 			}
 			return nil, g.media(w, r, id, k)
 		}
-		rows, e := g.read.query("SELECT a.*,"+placeFields+" FROM assets a "+placeJoin+" WHERE a.id=?", id)
+		rows, e := g.read.query("SELECT a.*,"+videoFields+","+placeFields+" FROM assets a "+placeJoin+" WHERE a.id=?", id)
 		if e != nil {
 			return nil, e
 		}
@@ -242,10 +256,15 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 			return json.RawMessage(item.str("exif")), nil
 		}
 		delete(item, "exif")
-		for key, sql := range map[string]string{"locations": "SELECT path,size,public,description,alt FROM files WHERE asset=? AND active=1", "notes": "SELECT source,text FROM notes WHERE asset=?", "faces": "SELECT id,box,name,confirmed FROM faces WHERE asset=?"} {
+		for key, sql := range map[string]string{"locations": `SELECT path,size,public,description,alt,stamp,
+ (SELECT state FROM review WHERE base=(SELECT value FROM settings WHERE key='root') AND path=files.path AND stamp=files.stamp AND state IN ('green','red')) label
+ FROM files WHERE asset=? AND active=1 ORDER BY path`, "notes": "SELECT source,text FROM notes WHERE asset=?", "faces": "SELECT id,box,name,confirmed FROM faces WHERE asset=?"} {
 			if item[key], e = g.read.query(sql, id); e != nil {
 				return nil, e
 			}
+		}
+		if paired, err := g.livePair(id); err == nil && paired != 0 {
+			item["paired"] = paired
 		}
 		return item, nil
 	}
@@ -261,8 +280,49 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 	http.NotFound(w, r)
 	return nil, nil
 }
+
+// fullPhoto receives a stamp-checked file. Stream web formats unchanged.
+// Only one full-size conversion at a time may allocate a large pixel buffer.
+func (g *Gallery) fullPhoto(w http.ResponseWriter, r *http.Request, f *os.File, info os.FileInfo) error {
+	ext := strings.ToLower(filepath.Ext(f.Name()))
+	contentType := map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}[ext]
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", "inline")
+		http.ServeContent(w, r, f.Name(), info.ModTime(), f)
+		return nil
+	}
+	if ext != ".heic" && ext != ".dng" && ext != ".raf" {
+		return errors.New("unsupported photo format")
+	}
+	select {
+	case g.fullRender <- struct{}{}:
+		defer func() { <-g.fullRender }()
+	case <-r.Context().Done():
+		return r.Context().Err()
+	}
+	m, e := openMedia(f, true)
+	if e != nil {
+		return e
+	}
+	// HEIC is already decoded and oriented. Avoid a second full-size RGBA buffer.
+	img := m.pixels
+	if img == nil || m.orientation != 1 || len(m.profile) > 0 {
+		img, e = m.render(r.Context(), max(m.w, m.h))
+		if e != nil {
+			return e
+		}
+	}
+	if err := r.Context().Err(); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Disposition", "inline")
+	return jpeg.Encode(w, img, &jpeg.Options{Quality: 96})
+}
+
 func (g *Gallery) media(w http.ResponseWriter, r *http.Request, id int64, k string) error {
-	rows, e := g.read.query("SELECT path,stamp FROM files WHERE active=1 AND asset=? LIMIT 1", id)
+	rows, e := g.read.query("SELECT path,stamp,width,height FROM files JOIN assets ON assets.id=files.asset WHERE active=1 AND asset=? LIMIT 1", id)
 	if e != nil {
 		return e
 	}
@@ -282,17 +342,19 @@ func (g *Gallery) media(w http.ResponseWriter, r *http.Request, id int64, k stri
 		if e != nil || stamp(info) != rows[0].str("stamp") {
 			return errors.New("source changed")
 		}
-		contentType := map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}[strings.ToLower(filepath.Ext(p))]
-		if r.URL.Query().Get("inline") == "1" && contentType != "" {
-			w.Header().Set("Content-Type", contentType)
-			w.Header().Set("Content-Disposition", "inline")
-		} else {
-			w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(filepath.Base(p)))
+		if r.URL.Query().Get("inline") == "1" && !isVideo(p) {
+			return g.fullPhoto(w, r, file, info)
 		}
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(filepath.Base(p)))
 		http.ServeContent(w, r, p, info.ModTime(), file)
 		return nil
 	}
 	name := g.cache(fmt.Sprint(id), k)
+	if k == "preview" && (r.URL.Query().Has("edge") || r.URL.Query().Has("vw")) {
+		if fit := g.bestVariant(fmt.Sprint(id), requestedEdge(r.URL.Query(), rows[0], 2048), false); fit != "" {
+			name = fit
+		}
+	}
 	file, e = os.Open(name)
 	if e != nil {
 		e = g.requestImage(r.Context(), k, id)

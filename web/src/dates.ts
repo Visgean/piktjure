@@ -6,12 +6,19 @@ export const count = (n:number) => n.toLocaleString('en-US') + (n===1?' photo':'
 export const periodTitle = (p:string|null) => p ? months[Number(p.slice(5))-1]+' '+p.slice(0,4) : 'Undated'
 export const anchor = (p:string|null) => p || 'undated'
 
-export type Section = Period & {offset:number,top:number,height:number}
+export type Section = Period & {offset:number,top:number,height:number,firstCol?:number}
 // Use the exact row count for each month, including its partially filled last row.
 // The viewer index stays relative to the complete filtered result.
-export function layout(periods:Period[], cols:number, rowHeight:number, heading:number){
+export function layout(periods:Period[], cols:number, rowHeight:number, heading:number,packed=false){
  let offset=0,top=0
  const sections:Section[]=periods.map(p=>{
+  if(packed){
+   const firstCol=offset%cols
+   const section={...p,offset,firstCol,top:Math.floor(offset/cols)*rowHeight,height:Math.ceil((firstCol+p.n)/cols)*rowHeight}
+   offset+=p.n
+   top=Math.ceil(offset/cols)*rowHeight
+   return section
+  }
   const height=Math.ceil(p.n/cols)*rowHeight+heading
   const section={...p,offset,top,height}
   top+=height
@@ -21,6 +28,25 @@ export function layout(periods:Period[], cols:number, rowHeight:number, heading:
  return {sections,height:top}
 }
 
+
+// The request and React key depend only on a photo's ordinal within
+// its section. A page may start midway across the row after a pinch.
+export const pageSize=48
+export function gridPages(s:Section,low:number,high:number,heading:number,cols:number,rowHeight:number){
+ const origin=s.top+heading
+ const shift=s.firstCol??0
+ const first=Math.max(0,Math.floor((low-origin)/rowHeight)*cols-shift)
+ const last=Math.min(s.n,Math.ceil((high-origin)/rowHeight)*cols-shift)
+ const pages=[]
+ for(let offset=Math.floor(first/pageSize)*pageSize;offset<last;offset+=pageSize){
+  const limit=Math.min(pageSize,s.n-offset)
+  const column=(offset+shift)%cols
+  const top=heading+Math.floor((offset+shift)/cols)*rowHeight
+  const height=Math.ceil((column+limit)/cols)*rowHeight
+  pages.push({offset,limit,column,top,height})
+ }
+ return pages
+}
 
 // Keep a full row together even at the smallest zoom.
 export function gridSize(width:number,zoom:number){
@@ -55,14 +81,15 @@ export function zoomPosition(before:{sections:Section[],cols:number,height:numbe
  const old=before.sections.find(s=>s.top+s.height>start)
  const next=old&&sections.find(s=>s.period===old.period)
  if(!old||!next)return start
- const first=Math.floor((start-old.top)/before.height)*before.cols
- return next.top+Math.floor(first/cols)*rowHeight
+ const first=Math.max(0,Math.floor((start-old.top)/before.height)*before.cols-(old.firstCol??0))
+ return next.top+Math.floor((first+(next.firstCol??0))/cols)*rowHeight
 }
 
 // Keep implicit sidebar choices out of editable filters. Reset and navigation
 // should restore the view's defaults without persisting them in the URL.
 export function timelineFilters(page:string,params:URLSearchParams,hideScreenshots:boolean){
  const result=new URLSearchParams(params)
+ if(page==='Videos')result.set('media','video')
  if(page==='Screenshots')result.set('screenshot','1')
  if(page==='Cameras'&&!result.has('camera'))result.set('camera','any')
  if(page==='Timeline'&&hideScreenshots&&!result.has('folder')&&!result.has('screenshot')){

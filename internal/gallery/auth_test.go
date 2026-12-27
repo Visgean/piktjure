@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestNetworkApproval(t *testing.T) {
@@ -40,7 +42,7 @@ func TestNetworkApproval(t *testing.T) {
 	if !strings.Contains(call("GET", "/", "", 200).Body.String(), "Request access") {
 		t.Fatal("missing request form")
 	}
-	for _, path := range []string{"/main.js", "/api/v1/photos", "/api/v1/photos/1/original", "/api/v1/events", "/api/v1/photos/1/exif", "/revision.json"} {
+	for _, path := range []string{"/api/v1/session", "/main.js", "/api/v1/photos", "/api/v1/photos/1/original", "/api/v1/events", "/api/v1/photos/1/exif", "/revision.json"} {
 		call("GET", path, "", 401)
 	}
 	call("POST", "/api/v1/jobs/pause", "", 401)
@@ -55,6 +57,7 @@ func TestNetworkApproval(t *testing.T) {
 	}
 	pending := request.Result().Cookies()[0]
 	cookie = pending
+	call("GET", "/api/v1/session", "", 401)
 	call("GET", "/api/v1/photos", "", 401)
 	access, e := g.access(cookie.Value)
 	must(t, e)
@@ -77,6 +80,24 @@ func TestNetworkApproval(t *testing.T) {
 	approved := redeemed.Result().Cookies()[0]
 	call("GET", "/api/v1/photos", "", 401)
 	cookie = approved
+	if approved.MaxAge != 365*24*60*60 {
+		t.Fatal("expected a one-year session")
+	}
+	must(t, g.write.exec("UPDATE browser_access SET expires=unixepoch()+? WHERE digest=?", renewalWindow, digest(cookie.Value)))
+	if len(call("GET", "/main.js", "", 200).Result().Cookies()) != 0 {
+		t.Fatal("asset renewed session")
+	}
+	renewed := call("GET", "/photos", "", 200)
+	saved, err := g.access(cookie.Value)
+	must(t, err)
+	cookies := renewed.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Value != cookie.Value || cookies[0].MaxAge != sessionSeconds || saved.num("expires") < time.Now().Unix()+sessionSeconds-5 || renewed.Header().Get("X-Piktjure-Expires") != strconv.FormatInt(saved.num("expires"), 10) {
+		t.Fatal("legacy approval failed to renew")
+	}
+	probe := call("GET", "/api/v1/session", "", 204)
+	if key := probe.Header().Get("X-Piktjure-Cache"); len(key) != 32 || key == cookie.Value || probe.Header().Get("X-Piktjure-Expires") == "" || len(probe.Result().Cookies()) != 0 {
+		t.Fatal("missing or unsafe session probe")
+	}
 	g.Close()
 	g, e = Open(cfg)
 	must(t, e)
@@ -134,5 +155,46 @@ func TestGalleryReturn(t *testing.T) {
 		if galleryReturn(path) != "/" {
 			t.Fatalf("unexpected return to %s", path)
 		}
+	}
+}
+
+func TestHomeScreenProxy(t *testing.T) {
+	for _, bad := range []string{"http://photos.example", "https://*.example", "https://user@photos.example", "https://photos.example/path", "https://photos.example?query"} {
+		if _, err := publicOrigin(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	cfg := fixture(t)
+	cfg.PublicOrigin = "https://photos.example/"
+	g, err := Open(cfg)
+	must(t, err)
+	defer g.Close()
+	files := fstest.MapFS{}
+	for _, path := range []string{"sw.js", "resume.js", "manifest.webmanifest", "apple-touch-icon.png", "icon-192.png", "icon-512.png"} {
+		files[path] = &fstest.MapFile{Data: []byte("asset")}
+	}
+	h := g.Handler(files)
+	request := func(method, path, origin string, status int) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://photos.example"+path, nil)
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s got %d", method, path, w.Code)
+		}
+		return w
+	}
+	for path := range files {
+		request("GET", "/"+path, "", 200)
+	}
+	login := request("GET", "/photos/5", "", 200)
+	if !strings.Contains(login.Body.String(), "/resume.js") || login.Header().Get("X-Piktjure-Login") != "1" {
+		t.Fatal("missing resume check")
+	}
+	request("GET", "/api/v1/session", "", 401)
+	request("POST", "/login", "http://photos.example", 403)
+	request("POST", "/login", "https://other.example", 403)
+	if !request("POST", "/login", "https://photos.example", 303).Result().Cookies()[0].Secure {
+		t.Fatal("insecure proxy cookie")
 	}
 }

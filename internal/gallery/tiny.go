@@ -46,7 +46,9 @@ func (g *Gallery) backfillTiny(ctx context.Context, id string) error {
 // A virtual grid block needs only captions, IDs and a small first paint.
 // JSON encodes the JPEG bytes as base64 in the same authenticated response.
 func (g *Gallery) gridPage(ctx context.Context, q url.Values) ([]row, error) {
-	rows, e := g.photoRows(q, "a.id,taken,camera,f.path,f.description,f.alt")
+	rows, e := g.photoRows(q, videoFields+`,a.id,taken,camera,f.path,f.stamp,f.description,f.alt,
+ (SELECT state FROM review WHERE base=(SELECT value FROM settings WHERE key='root')
+ AND path=f.path AND stamp=f.stamp AND state IN ('green','red')) label`)
 	if e != nil {
 		return nil, e
 	}

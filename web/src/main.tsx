@@ -1,3 +1,4 @@
+import {DeviceSettings,Connection} from './pwa'
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -6,6 +7,8 @@ import { api, base, client, Picture, post, useData, type Album, type Pick, type 
 import { Atlas } from './map';
 import { Grid, Overview, timelineWheel } from './timeline';
 import { timelineFilters, modes, periodTitle, type Mode, type Period } from './dates';
+import {SelectionProvider} from './selection'
+import {Review} from './review'
 import { Viewer } from './viewer';
 import {DisplaySettings,Zoom,useDisplay,type Display} from './display'
 import {clearPositions,galleryPath,pages,readRoute} from './navigation'
@@ -15,7 +18,7 @@ function locationRoute(){
   return readRoute(location.pathname+location.search)
 }
 history.scrollRestoration='manual'
-const icons = ['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', 'M3 7h4l2-3h6l2 3h4v13H3z M12 10a3.5 3.5 0 1 0 .1 0', 'M2 5h8l2 3h10v12H2z', 'M12 2a10 10 0 1 0 .1 0 M2 12h20 M12 2q-9 10 0 20q9-10 0-20', 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M7 8h10v8H7z', 'M3 5l6-3 6 3 6-3v17l-6 3-6-3-6 3z M9 2v17 M15 5v17', 'M5 5h14v14H5z M5 10h14 M10 10v9 M8 2v3 M16 2v3', 'M4 3h16v13H4z M7 20h10', 'M12 3a4 4 0 1 0 .1 0 M4 21q0-13 16 0', 'M3 5h18 M3 12h18 M3 19h18 M7 3v4 M16 10v4 M9 17v4', 'M12 2a10 10 0 1 0 .1 0 M12 8a4 4 0 1 0 .1 0'];
+const icons = ['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', 'M3 7h4l2-3h6l2 3h4v13H3z M12 10a3.5 3.5 0 1 0 .1 0', 'M3 5h12v14H3z M15 10l6-4v12l-6-4z','M2 5h8l2 3h10v12H2z', 'M12 2a10 10 0 1 0 .1 0 M2 12h20 M12 2q-9 10 0 20q9-10 0-20', 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M7 8h10v8H7z', 'M3 5l6-3 6 3 6-3v17l-6 3-6-3-6 3z M9 2v17 M15 5v17', 'M5 5h14v14H5z M5 10h14 M10 10v9 M8 2v3 M16 2v3', 'M4 3h16v13H4z M7 20h10', 'M12 3a4 4 0 1 0 .1 0 M4 21q0-13 16 0', 'M3 4h18v16H3z M3 13h5l2 3h4l2-3h5 M12 6v6 M9 9l3 3 3-3','M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7','M3 5h18 M3 12h18 M3 19h18 M7 3v4 M16 10v4 M9 17v4', 'M12 2a10 10 0 1 0 .1 0 M12 8a4 4 0 1 0 .1 0'];
 type Facets = Record<string, {
   value: string;
   n: number;
@@ -41,11 +44,13 @@ function Tasks({
 }: {
   state: Status;
 }) {
+  const sizes=useData<{width:number;height:number;views:number}[]>('viewports')
   return <><div className="tools"><button onClick={() => post('index/rescan')}>Rescan library</button><button className="primary" onClick={() => post('jobs/' + (s.paused ? 'resume' : 'pause'))}>{s.paused ? 'Resume' : 'Pause'} workers</button><button onClick={() => post('jobs/retry')}>Retry failures</button></div>
  <p>{s.idle?'Idle':'Active'} · {s.resize} resizing · River · {s.queues.filter(x => x.status === "running").reduce((n, x) => n + x.n, 0)} of {s.workers} workers busy</p>
  {s.gpu_counts && <p>Since startup · {fmt(s.gpu_counts.completed)} GPU resizes · {fmt(s.gpu_counts.busy)} sent to CPU while GPU busy · {fmt(s.gpu_counts.skipped)} bypassed · {fmt(s.gpu_counts.failed)} GPU failures</p>}
  {s.gpu_counts?.run_ms !== undefined && <p>GPU · {s.gpu_counts.active} in flight · {s.gpu_counts.peak} peak · {fmt(s.gpu_counts.buffer_mb)} MB of buffers<br/>
  <small>Average per GPU resize · {s.gpu_counts.prepare_ms.toFixed(1)} ms pixel conversion · {s.gpu_counts.run_ms.toFixed(1)} ms transfers and resize</small></p>}
+ {!!sizes.data?.length&&<p>Viewer sizes · {sizes.data.slice(0,5).map(v=>v.width+' × '+v.height+' ('+v.views+' views)').join(' · ')}</p>}
  <p>{s.scanning ? 'Discovering photographs…' : 'Last scan · ' + (s.last || 'Starting')}</p>
  {Array.from(new Set(s.queues.map(x => x.kind))).map(kind => {
       const group = s.queues.filter(x => x.kind === kind),
@@ -86,6 +91,14 @@ function Gallery({initial}:{initial:Display}){
       const id=locationRoute().photo
       return id?{id,index:history.state?.index}:undefined
     });
+  const [controls,setControls]=useState(false)
+  const [mobile,setMobile]=useState(()=>matchMedia('(max-width:880px)').matches)
+  useEffect(()=>{
+   const media=matchMedia('(max-width:880px)')
+   const resize=()=>setMobile(media.matches)
+   media.addEventListener('change',resize)
+   return ()=>media.removeEventListener('change',resize)
+  },[])
   const main = useRef<HTMLElement>(null);
   const {params,page}=readRoute(url)
   React.useLayoutEffect(()=>{
@@ -96,8 +109,8 @@ function Gallery({initial}:{initial:Display}){
   const dir = params.get('folder'),
     filtersQuery = params.toString(),
     isFolder = dir !== null && page !== 'Map';
-  const browse = ['Timeline','Cameras','Public','Screenshots','Folders','Map'].includes(page)
-  const chronological=(page==='Timeline'||page==='Cameras'||page==='Public'||page==='Screenshots')&&!isFolder
+  const browse = ['Timeline','Cameras','Public','Screenshots','Videos','Folders','Map'].includes(page)
+  const chronological=(page==='Timeline'||page==='Cameras'||page==='Public'||page==='Screenshots'||page==='Videos')&&!isFolder
   useEffect(()=>{
     if(chronological&&mode==='All Photos'&&!view&&display.scrollSpeed>1)
       return timelineWheel(main.current!,display.scrollSpeed)
@@ -130,6 +143,7 @@ function Gallery({initial}:{initial:Display}){
     if (next === 'Timeline' && filters.has('folder')) next = 'Folders';
     if (next === 'Folders' && !filters.has('folder')) filters.set('folder', '');
     if (next === 'Public') filters.set('public', 'true');
+    if(next!==page)setControls(false)
     const path=galleryPath(next,filters)
     history.pushState({},'',path)
     setURL(path)
@@ -153,6 +167,7 @@ function Gallery({initial}:{initial:Display}){
     navigate('Map',new URLSearchParams({lat:String(lat),lon:String(lon)}))
   }
   const pick=React.useCallback<Pick>((id,index)=>{
+    setControls(false)
     const route=locationRoute()
     const path=galleryPath(route.page,route.params,id)
     if(route.photo)history.replaceState({...history.state,index},'',path)
@@ -233,7 +248,11 @@ function Gallery({initial}:{initial:Display}){
     configure({mode:next})
   }
   const filters=Array.from(params.entries()).filter(([k])=>k!=='folder'&&k!=='sort'&&k!=='lat'&&k!=='lon'&&!(page==='Screenshots'&&k==='screenshot')&&!(page==='Public'&&k==='public'))
-  return <><nav aria-label="Gallery">
+  return <SelectionProvider scope={url}>
+  {browse&&page!=='Map'&&<button className="mobile-menu" aria-label={controls?'Hide gallery controls':'Show gallery controls'} aria-expanded={controls} onClick={()=>{if(controls)expand(false);setControls(!controls)}}>
+   <svg viewBox="0 0 24 24" aria-hidden="true"><path d={controls?'M6 6l12 12M6 18L18 6':'M4 6h16M4 12h16M4 18h16'}/></svg>
+  </button>}
+  <nav aria-label="Gallery">
    <div className="brand"><i aria-hidden="true"/>Piktjure</div>
    <small>Library</small>
    {pages.map((p,i)=><React.Fragment key={p}>
@@ -244,7 +263,7 @@ function Gallery({initial}:{initial:Display}){
    </React.Fragment>)}
    <button className="sync" onClick={()=>navigate('Tasks')}><i/>{!status?'Connecting':status.paused?'Paused':status.scanning?'Scanning…':pending?fmt(pending)+' jobs':'Up to date'}</button>
   </nav>
-  <main ref={main}>
+  <main ref={main} className={chronological?'roll':undefined}>
    <header>
     <div className="toolbar-start">
       {(!chronological||mode==='All Photos')&&browse&&page!=='Map'?
@@ -277,7 +296,8 @@ function Gallery({initial}:{initial:Display}){
     </div>}
    </header>
    {saveError&&<p role="alert">Could not save preferences. <button onClick={()=>configure({})}>Retry</button></p>}
-   {page==='Settings'&&<><DisplaySettings display={display} change={configure}/><form method="post" action="/logout" onSubmit={clearPositions}><button type="submit">Sign out</button></form></>}
+   {(page==='Processing'||page==='Trash')&&<Review key={page} trash={page==='Trash'}/>}
+   {page==='Settings'&&<><DisplaySettings display={display} change={configure}/><DeviceSettings/><form method="post" action="/logout" onSubmit={clearPositions}><button type="submit">Sign out</button></form></>}
    {isFolder&&<div className="crumb"><button onClick={()=>openFolder('')}>Folders</button>{dir&&dir.split('/').map((d,i)=><button key={i} onClick={()=>openFolder(dir.split('/').slice(0,i+1).join('/'))}> / {d}</button>)}</div>}
    {browse&&<>
    {expanded&&<div className="tools filter-options">{select('year','All years')}{select('camera','Camera')}{select('lens','Lens')}
@@ -317,10 +337,10 @@ function Gallery({initial}:{initial:Display}){
  {isFolder && <div className="cards">{ordered(false).map(card)}</div>}
  {page === 'Map' ? <Atlas query={query} pick={pick} filter={box => change('bbox', box, 'Timeline')} /> : browse && <>{chronological&&mode!=='All Photos'?
    <Overview mode={mode} periods={timeline.data??[]} open={p=>switchMode('All Photos',p)}/>:
-   (!chronological||timeline.data)&&<Grid key={query} query={query} total={total} pick={pick} zoom={zoom}
-    periods={chronological?timeline.data:undefined} jump={jump} onJump={()=>setJump(undefined)}/>}
+   (!chronological||timeline.data)&&<Grid key={query} query={query} total={total} pick={pick} zoom={zoom} onZoom={zoom=>configure({zoom})}
+    packed={chronological&&mobile&&!controls} periods={chronological?timeline.data:undefined} jump={jump} onJump={()=>setJump(undefined)}/>}
    {chronological&&total>0&&<footer>{fmt(total)} {total===1?'photo':'photos'}</footer>}
- {isFolder && ordered(true).map(a => <section key={a.path}><h2><button onClick={() => openFolder(a.path)}>{label(a.path)} ↗</button></h2><Grid query={'folder=' + encodeURIComponent(a.path)} total={a.count} pick={id => pick(id)} zoom={zoom} /></section>)}
+ {isFolder && ordered(true).map(a => <section key={a.path}><h2><button onClick={() => openFolder(a.path)}>{label(a.path)} ↗</button></h2><Grid query={'folder=' + encodeURIComponent(a.path)} total={a.count} pick={id => pick(id)} zoom={zoom} onZoom={zoom=>configure({zoom})} /></section>)}
  {!timeline.isLoading && !facets.isLoading && !total && !children.length && <p>{pending ? 'Indexing the library…' : 'No matching photographs.'}</p>}</>}
  {page === 'Collections' && <><h2>Saved searches</h2>{saved.data?.length === 0 && <p>Use Save search in the gallery to create a collection.</p>}{saved.data?.map(x => <div key={x.name} className="line"><button onClick={() => navigate('Timeline', new URLSearchParams(x.query))}>{x.name}</button><button onClick={() => post('saved', {
             name: x.name,
@@ -329,8 +349,8 @@ function Gallery({initial}:{initial:Display}){
  {page === 'Equipment' && <div className="columns">{['camera', 'lens'].map(k => <section key={k}><h2>{k === 'camera' ? 'Cameras' : 'Lenses'}</h2>{k==='camera'&&<button className="line" onClick={()=>navigate('Cameras')}>Any camera<span>Exclude phones</span></button>}{facets.data?.[k].filter(x => x.value).map(x => <button className="line" key={x.value} onClick={() => change(k, x.value, 'Timeline')}>{x.value}<span>{fmt(x.n)}</span></button>)}</section>)}</div>}
  {page === 'People' && <>{!people.data?.length && <p>No people indexed yet. Run the optional local face worker to find faces.</p>}<div className="cards">{people.data?.map(p => <button className="album" key={p.name} onClick={() => change('person', p.name || '__unknown', 'Timeline')}><Picture id={p.id} />{p.name || 'Unidentified'} · {p.n}</button>)}</div></>}
  {status && page === 'Tasks' && <Tasks state={status} />}
- {status && page === 'Settings' && <section><h2>Local storage</h2>{['root', 'data', 'cache', 'workers'].map(k => <div className="line" key={k}><strong>{k}</strong>{String(status[(k as keyof Status)])}</div>)}<p>Change paths and worker limits with the server startup flags. The library is read-only.</p></section>}
- </main>{view && <Viewer idle={status?.idle} openFolder={openFolder} openPlace={openPlace} openMap={openMap} pick={pick} query={query} index={view.index} id={view.id} close={closeViewer} />}</>;
+ {status && page === 'Settings' && <section><h2>Local storage</h2>{['root', 'data', 'cache', 'workers'].map(k => <div className="line" key={k}><strong>{k}</strong>{String(status[(k as keyof Status)])}</div>)}<p>Change paths and worker limits with the server startup flags. Only review actions can move or delete photos.</p></section>}
+ </main>{view && <Viewer idle={status?.idle} openFolder={openFolder} openPlace={openPlace} openMap={openMap} pick={pick} query={query} index={view.index} id={view.id} close={closeViewer} />}</SelectionProvider>;
 }
 // Keep a single React root when webpack replaces the application module.
 type HotData={root?:ReturnType<typeof createRoot>}
@@ -345,4 +365,4 @@ if(hot){
   hot.accept()
   hot.dispose(data=>{data.root=root})
 }
-root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>);
+root.render(<QueryClientProvider client={client}><App /><Connection/></QueryClientProvider>);

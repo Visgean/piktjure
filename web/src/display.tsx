@@ -22,10 +22,16 @@ export function useDisplay(initial:Display){
   return ()=>media.removeEventListener('change',apply)
  },[display.theme])
  // Coalesce slider changes during a write and keep responses in order.
- async function change(patch:Partial<Display>){
+ const delay=useRef<number|undefined>(undefined)
+ function change(patch:Partial<Display>){
   current.current={...current.current,...patch}
   set(current.current)
   pending.current=current.current
+  window.clearTimeout(delay.current)
+  if(patch.zoom!==undefined)delay.current=window.setTimeout(save,180)
+  else void save()
+ }
+ async function save(){
   if(saving.current)return
   saving.current=true
   while(pending.current){

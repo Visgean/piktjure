@@ -1,6 +1,8 @@
 # Local API
 
-Use `http://127.0.0.1:8028/api/v1/`. The operation list and parameters are served at [openapi.json](http://127.0.0.1:8028/api/v1/openapi.json). All API requests require a session cookie. POST /login starts a request. GET / with the pending cookie displays the approval code. After terminal approval, GET / again to exchange that pending cookie for a 30-day session. POST /logout revokes the cookie. Original files, GPS, faces and EXIF can be sensitive.
+Use `http://127.0.0.1:8028/api/v1/`. The operation list and parameters are served at [openapi.json](http://127.0.0.1:8028/api/v1/openapi.json). All API requests require a session cookie. POST /login starts a request. GET / with the pending cookie displays the approval code. After terminal approval, GET / again to exchange that pending cookie for a 365-day session. POST /logout revokes the cookie. Original files, GPS, faces and EXIF can be sensitive.
+
+`GET /api/v1/session` returns 204 for an approved browser and 401 otherwise. It never requests approval. A gallery page or session check renews an approved session during its last 30 days. The offline worker uses the opaque `X-Piktjure-Cache` identifier and `X-Piktjure-Expires` (Unix seconds) to isolate saved responses by session. Neither header grants access.
 
 ## Read the catalogue
 
@@ -37,7 +39,7 @@ GET timeline returns filtered month sections with period, n, cover and an option
 
 All photo filters combine with AND. Use the exact camera model and a lens substring. Month is zero-padded. Dates use YYYY-MM-DD. A GPS filter of 1 selects geotagged photos and 0 selects photos without original GPS, including inferred locations. Bounds are west,south,east,north. Category selects portrait, landscape or square. The text query matches prefixes. A folder path is relative to the library. An empty folder selects the root. Pagination uses limit (1–500) and offset. Results are newest first unless sort=oldest or album order applies.
 
-The photo detail endpoint returns the content hash when ready, source paths, notes and face regions. The EXIF endpoint returns decoded TIFF and GPS fields. Unknown tags use numeric names. Vendor maker notes are not expanded. Request thumbnail, preview or original under photos/{id}. Use `original?inline=1` for browser display of JPEG, PNG, GIF and WebP files. Other originals remain downloads. Successful thumbnail and preview responses use a private five-minute cache with Vary Cookie and ETag revalidation. A 202 response queues or prioritizes a derivative and is never cached. Retry after one second and check index/status for errors. Media is never uploaded.
+The photo detail endpoint returns the content hash when ready, source paths, notes and face regions. The EXIF endpoint returns decoded TIFF and GPS fields. Unknown tags use numeric names. Vendor maker notes are not expanded. Request thumbnail, preview or original under photos/{id}. Use `original?inline=1` for browser display of JPEG, PNG, GIF and WebP files. For HEIC, RAF and DNG, this option serves a high-quality JPEG at the available rendering resolution. Omit the query parameter to download the unchanged file. Successful thumbnail and preview responses use a private five-minute cache with Vary Cookie and ETag revalidation. A 202 response queues or prioritizes a derivative and is never cached. Retry after one second and check index/status for errors. Media is never uploaded.
 
 ## Control work
 
@@ -64,3 +66,16 @@ The base install handles EXIF, captions, GPS, folder membership and orientation.
 Restart with the flag to queue existing hashed photographs. Reprocess the analysis queue after changing weights. Face matches are suggestions using cosine similarity above 0.55. Name a face in the viewer to suggest matches on existing and new images. Review suggestions before relying on them. Click a face to correct its name. Similar images compares stored vectors on demand, so large vector collections may be slow. The model-dependent code requires validation with your chosen weights.
 
 An external local agent can also POST analysis with a stable numeric id, model identifier and optional labels string, embedding array and faces array. Each face needs a box [x,y,width,height] normalized to the upright image and its own embedding array. Supply the same model identifier only for compatible vectors. POST faces/name with id (the face ID) and name to confirm a name. GET similar?id=1 returns up to 50 related images.
+
+## Processing
+
+- `GET review?view=inbox` lists phone uploads with per-file stamps. `view=trash` lists pending red, trashed and recently filed records.
+- `GET review/image?path=…&stamp=…` serves an inbox thumbnail. Use `id` instead for a history record, and add `large=1` for a 2048px preview or `inline=1` for the same zoom quality as the gallery.
+- `POST review` accepts JSON with `action` of `red`, `green` or `clear`, the exact `path` and `stamp`, plus `source: "inbox"` for uploads or `asset` for a catalogue location. Red authorizes a file move after 24 hours and permanent deletion 30 days after that move.
+- Send `{"action":"file","id":"…","month":"2026-12"}` for one green upload or `{"action":"undo","id":"…"}` to cancel or restore a review record. Moves never replace an existing file.
+
+## Videos and viewing sizes
+
+- Use `media=video` on timeline, photo, facet and map queries. Video rows have a numeric `duration` in seconds and a `codec`. Stills have null duration. An optional `paired` ID in detail links a same-folder HEIC and MOV. The EXIF endpoint includes video container tags.
+- `GET photos/{id}/video` supports HTTP byte ranges. Send `vw` and `vh` in device pixels to select a prepared copy. HEAD returns `X-Piktjure-Stream`. Pass this as `stream` for subsequent range requests to keep the representation stable. Add `compatible=1` to queue a compatible stream when needed. Retry a 202 after two seconds. A failed or cancelled transcode can be retried from Tasks. For Processing, add `play=1` to the review image URL and optionally `compatible=1`.
+- `POST viewport` records a foreground view, for example `{"id":42,"width":1920,"height":1080,"nearby":[43,41]}`. The viewer waits 750 ms and reports physical pixels. `GET viewports` shows the ten most frequent rounded sizes. `GET photos/{id}/preview?vw=1920&vh=1080` chooses an available JPEG or falls back to the standard preview. Prefetch requests do not record views.

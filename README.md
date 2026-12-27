@@ -10,16 +10,36 @@ The server reads `~/Dropbox/Photos` and treats paths under lowercase `public/` a
 
 1. Click **Request access** in your browser. The code is valid for five minutes.
 2. Type `approve CODE` in the running server terminal. Alternatively, run `./piktjure -approve CODE` in a second terminal on the server. If using a custom catalogue, supply the same `-data` path.
-3. The browser opens automatically. Sessions last 30 days across restarts. Approve only codes from trusted browsers. Sign out under Settings or run `./piktjure -revoke-all` to revoke every session and pending request.
+3. The browser opens automatically. Sessions last 365 days across restarts. Opening or resuming the gallery online during the final 30 days renews approval for another year. Approve only codes from trusted browsers. Sign out under Settings or run `./piktjure -revoke-all` to revoke every session and pending request.
 
 The default bind address exposes the login page on every reachable IPv4 interface. For remote access, open the server's Tailscale IP on port 8028 from a trusted device on your tailnet. The app uses plain HTTP, so use it locally or over an encrypted connection to protect the session cookie and photos. Restrict inbound traffic with your firewall. Use `-bind 127.0.0.1` to allow only local connections or bind to the machine's Tailscale IPv4 address to listen on that address alone.
+
+## Install on iPhone
+
+For offline support use a dedicated HTTPS origin. For example, with a TLS reverse proxy on the same machine, preserve the original Host header and forward requests to 127.0.0.1 port 8028. Replace the example hostname with your own.
+
+```sh
+./piktjure -bind 127.0.0.1 -public-origin https://photos.example.com
+```
+
+This flag allows that exact HTTPS origin and sets Secure cookies for it. It does not configure TLS or publish the server. Keep the proxy private when possible. The existing HTTP address still works for online browsing.
+
+In Safari choose **Share → Add to Home Screen → Open as Web App → Add**. Open the icon and approve that session once if prompted. Piktjure checks for an existing approval automatically when the login screen appears or resumes.
+
+On a trusted device, enable **Settings → This device → Browse offline** and visit the photos you want available. This reloads the app and saves recent views in browser storage, including paths, dates, locations and other photo details. Limits are 96 catalogue responses, 400 thumbnails and 32 previews. Only previously loaded views can work offline. Some may be evicted by the browser. Videos, originals, raw EXIF and edits require a connection.
+
+Disable the switch to erase offline copies, or sign out while connected. Remote revocation cannot reach a disconnected device. The worker checks session expiry before serving saved data and clears it on a failed approval check. Avoid enabling this on shared or managed devices.
+
+## Options
 
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `-root` | `~/Dropbox/Photos` | Read-only image and album tree |
+| `-processing` | `~/Dropbox/Cargas de cámara` | Phone upload inbox. Set to an empty string to disable the inbox |
 | `-data` | `~/.local/share/piktjure` | SQLite catalogue, lock and optional local tiles |
 | `-cache` | user cache directory under `piktjure/` | Regenerable thumbnails and previews |
 | `-bind` | `0.0.0.0` | IPv4 address to listen on |
+| `-public-origin` | empty | Exact HTTPS origin of a trusted reverse proxy |
 | `-port` | 8028 | HTTP port |
 | `-approve CODE` | | Approve a pending browser and exit |
 | `-revoke-all` | false | Sign out all browsers and cancel pending requests |
@@ -34,6 +54,24 @@ The default bind address exposes the login page on every reachable IPv4 interfac
 | `-scan` | false | Discover and enqueue, then exit without starting HTTP or workers |
 
 Use separate state directories for different libraries. Stop the app before copying the data directory as a backup. Keep the database, including WAL files, out of Dropbox. Deleting the catalogue loses manual annotations, saved searches and named faces. Cached derivatives can be rebuilt. A read-only mount for the source directory is supported.
+
+## Videos and viewing sizes
+
+The timeline includes MP4, M4V, MOV, WebM, MKV, AVI, MTS, M2TS and 3GP files. **Videos** filters the timeline. Duration badges, posters, capture dates, location and camera information come from the file when available. Info links a HEIC to a matching MOV in the same folder by basename. This is a filename heuristic. Both items stay visible and file actions apply separately.
+
+Go workers run the local `ffprobe` and `ffmpeg` executables for metadata, posters and conversions. Both must be on PATH. The player can stream the original with seeking and fullscreen controls. When playback fails it requests an H.264 MP4 with AAC audio if present. CUDA decoding and NVENC encoding are attempted when GPU use is enabled and the NVIDIA device is available, with CPU fallback. Processing and Trash also play videos. Their compatibility conversions run on demand.
+
+The library viewer reports its available width and height in device pixels after 750 ms of stable viewing in the foreground. Dimensions are rounded to 64 pixels. SQLite keeps local counts per size and up to 500 recently viewed asset IDs with last-view times. **Tasks** lists common sizes. After three views at a size, the two most popular qualifying sizes guide River's `rendition` jobs. The server prioritizes the current item and up to six neighbors. When the popular sizes change it also prepares recently viewed items and the newest 250 by capture date. Scans include up to 250 recent additions. The server defers new adaptive jobs while idle.
+
+Prepared copies use the photo or video's aspect ratio, up to 3840 pixels on the long side. A standard 2048px preview remains available for photos. Adaptive copies share a 20 GiB disk target, trimmed oldest first after each video and every 64 photos. Daily maintenance removes copies older than 30 days. Temporary files can require additional space. These limits exclude the regular photo cache.
+
+## Processing and Trash
+
+Open **Processing** to review top-level photos and videos from the phone inbox. Open a photo, then press **+** or **=** for green, **−** for red or **0** to clear. Marking advances to the next photo. Choose the destination month and confirm **File green** to move all green uploads into `Photos/YYYY/phone/MM`. The initial choice is December 2026. Other uploads stay put. Videos follow the same review workflow. Nested folders and sidecars are untouched.
+
+Press **X** to toggle selection in the viewer or on a focused thumbnail. Ctrl-click or Cmd-click also selects thumbnails. Selection lasts until you change views or filters. **Delete** marks the displayed photo for Trash without advancing. With a selection, Delete asks before marking the selected files. Repeated marks preserve the original deadline. Use **Undo** to cancel. The Keep and Reject buttons and +/− shortcuts are exclusive to Processing. For duplicate copies open a specific folder from Info. Red schedules a real move after 24 hours to `.piktjure-trash` under the library root. **Trash** lists pending moves, trashed photos and recently filed uploads. Undo cancels a pending rejection or restores the original path. Filed uploads have a 30-day undo history and stay in the library when that history expires. Trashed files are permanently removed 30 days after the actual move. Dropbox can sync moves and deletions to your other devices. Catalogue metadata and derivative caches can persist.
+
+The cleanup timer runs at startup and once a minute independently of indexing pause. Offline deadlines are processed when the server returns. Review requires writable locations on the same Linux filesystem. Existing destinations, symlinks, changed files and missing source directories block operations. Keep the local database backed up because it maps trash filenames to original paths. All approved browsers can use these controls.
 
 ## Background jobs
 
@@ -69,11 +107,15 @@ Normal builds use country outlines from world-atlas and city labels from the pub
 
 ## Gallery
 
-Use the dropdowns for year, camera and lens. Filters adds dates, ISO, aperture, focal length, exposure time in seconds, orientation and GPS. Text search covers file paths, captions, alt text, notes, cities, administrative regions and country codes. Save search stores a dynamic collection. On map carries your current filters into the map. Browse this area brings the visible bounds back to the gallery. Use the arrow keys, I and Escape in the viewer. Click the image to zoom.
+Use the dropdowns for year, camera and lens. Filters adds dates, ISO, aperture, focal length, exposure time in seconds, orientation and GPS. Text search covers file paths, captions, alt text, notes, cities, administrative regions and country codes. Save search stores a dynamic collection. On map carries your current filters into the map. Browse this area brings the visible bounds back to the gallery. Use the arrow keys, I and Escape in the viewer. Pinch on a touchscreen or trackpad over the grid to change thumbnail size, or over an open photo to zoom around the gesture and pan. Ctrl+wheel works too.
 
 ### Photo details and places
 
-The viewer reuses the visible grid thumbnail and loads a 2048px JPEG immediately. It prefetches up to three previews in each direction in the current filtered order. Zooming loads the original JPEG, PNG, GIF or WebP. Other formats and decode failures keep the preview.
+On screens up to 880 CSS pixels wide, the photo roll opens as a continuous grid. Tap the floating menu to show navigation, filters and month headings. The date rail stays visible in focus mode. Swipe horizontally to change photos in the viewer or Processing. Pinch to zoom, then drag to pan. Return to fit before swiping to another photo. Info starts closed on mobile.
+
+Grid requests use stable 48-item pages across zoom levels. Existing tiles stay visible as columns change. Visible tiles above 540 device pixels can load a larger preview after settling.
+
+The viewer reuses the visible grid thumbnail and loads a 2048px JPEG immediately. It prefetches up to three previews in each direction in the current filtered order. The first pinch to enlarge a photo loads the original JPEG, PNG, GIF or WebP behind the preview in the gallery, Processing and Trash. HEIC uses a full-resolution JPEG conversion. RAF and DNG use the largest available camera rendering or supported DNG decode. The preview stays visible if decoding fails.
 
 River automatically queues missing 2048px previews for existing and new assets under **Tasks → preview**. New previews use JPEG quality 85. Earlier previews are retained. The server reads originals to build the cache. Generation can consume substantial disk space. An average of 400 KiB per preview takes about 23 GiB for 60,000 photos.
 

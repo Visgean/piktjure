@@ -21,6 +21,8 @@ import (
 var schema string
 
 type Config struct {
+	PublicOrigin                                       string
+	Processing                                         string
 	IdleWorkers                                        int
 	IdleAfter                                          time.Duration
 	GPU                                                bool
@@ -29,9 +31,14 @@ type Config struct {
 	Interval                                           time.Duration
 }
 type Gallery struct {
-	activity  activity
-	gpu       gpuScaler
-	scheduler scheduler
+	variantMu   sync.Mutex
+	fitsWritten atomic.Uint64
+	reviewMu    sync.Mutex
+	reviewSlots chan struct{}
+	fullRender  chan struct{}
+	activity    activity
+	gpu         gpuScaler
+	scheduler   scheduler
 	Config
 	root             *os.Root
 	write, read      *db
@@ -51,6 +58,12 @@ func inside(parent, path string) bool {
 }
 func Open(cfg Config) (*Gallery, error) {
 	var err error
+	if cfg.PublicOrigin != "" {
+		cfg.PublicOrigin, err = publicOrigin(cfg.PublicOrigin)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if cfg.Root, err = filepath.EvalSymlinks(cfg.Root); err != nil {
 		return nil, err
 	}
@@ -88,7 +101,16 @@ func Open(cfg Config) (*Gallery, error) {
 			return nil, e
 		}
 	}
-	g := &Gallery{Config: cfg, trigger: make(chan struct{}, 1)}
+	if cfg.Processing != "" {
+		cfg.Processing, err = filepath.Abs(cfg.Processing)
+		if err != nil {
+			return nil, err
+		}
+		if inside(cfg.Root, cfg.Processing) || inside(cfg.Processing, cfg.Root) || inside(cfg.Processing, cfg.Data) || inside(cfg.Processing, cfg.Cache) {
+			return nil, errors.New("processing location must be separate from library and state")
+		}
+	}
+	g := &Gallery{fullRender: make(chan struct{}, 1), reviewSlots: make(chan struct{}, 3), Config: cfg, trigger: make(chan struct{}, 1)}
 	g.gpu.idle = &g.activity.idle
 	if g.Workers < 1 {
 		g.Workers = defaultWorkers
@@ -136,7 +158,7 @@ func Open(cfg Config) (*Gallery, error) {
 				return nil, errors.New("invalid cache ID")
 			}
 			g.Cache = filepath.Join(cfg.Cache, r.str("value"))
-			if err = os.MkdirAll(g.Cache, 0700); err != nil {
+			if err = os.MkdirAll(filepath.Join(g.Cache, "renditions"), 0700); err != nil {
 				return nil, err
 			}
 		case "root":
@@ -285,7 +307,7 @@ func (g *Gallery) Scan() (err error) {
 		}
 		ext := strings.ToLower(filepath.Ext(p))
 		side := d.Name() == "album.yaml" || d.Name() == "alt.yaml" || d.Name() == "info.md" || d.Name() == ".secret"
-		if !side && (ext == "" || !strings.Contains("|.jpg|.jpeg|.png|.gif|.webp|.heic|.dng|.raf|", "|"+ext+"|")) {
+		if !side && !isVideo(p) && (ext == "" || !strings.Contains("|.jpg|.jpeg|.png|.gif|.webp|.heic|.dng|.raf|", "|"+ext+"|")) {
 			return nil
 		}
 		i, e := d.Info()
@@ -367,6 +389,11 @@ func (g *Gallery) Scan() (err error) {
 					}
 					continue
 				}
+				if isVideo(f.path) {
+					if e = c.exec("INSERT OR IGNORE INTO videos(asset) VALUES(?)", id); e != nil {
+						return e
+					}
+				}
 				var hints nameHints
 				hints.add(f.path)
 				if hints.date != "" || hints.screen {
@@ -419,8 +446,17 @@ func (g *Gallery) Scan() (err error) {
 				return e
 			}
 		}
+		profiles, e := topViews(c)
+		if e != nil {
+			return e
+		}
+		if len(profiles) > 0 {
+			if e = c.exec("INSERT OR IGNORE INTO jobs(kind,target,model) SELECT 'rendition',id,? FROM assets WHERE live=1 ORDER BY id DESC LIMIT 250", profileKey(profiles)); e != nil {
+				return e
+			}
+		}
 		if g.Models != "" {
-			return c.exec("INSERT INTO jobs(kind,target,model) SELECT 'analysis',id,? FROM assets WHERE live=1 AND hash IS NOT NULL ON CONFLICT(kind,target) DO UPDATE SET status='queued',model=excluded.model,version=version+1,attempts=0,available=0 WHERE model<>excluded.model", g.modelVersion)
+			return c.exec("INSERT INTO jobs(kind,target,model) SELECT 'analysis',id,? FROM assets WHERE live=1 AND hash IS NOT NULL AND id NOT IN (SELECT asset FROM videos) ON CONFLICT(kind,target) DO UPDATE SET status='queued',model=excluded.model,version=version+1,attempts=0,available=0 WHERE model<>excluded.model", g.modelVersion)
 		}
 		return nil
 	})
@@ -440,6 +476,7 @@ func (g *Gallery) Start(ctx context.Context) error {
 		g.wg.Go(func() { g.monitorActivity(ctx) })
 	}
 	g.wg.Go(func() { g.watch(ctx) })
+	g.wg.Go(func() { g.reviewClock(ctx) })
 	g.Trigger()
 	g.wg.Go(func() {
 		t := time.NewTicker(24 * time.Hour)

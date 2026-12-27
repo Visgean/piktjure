@@ -27,6 +27,7 @@ type lane struct {
 var lanes = []lane{
 	{"preview", 1, 0, true},
 	{"thumb", 2, 0, true},
+	{"transcode", 1, 1, false},
 	{"album", 3, 2, false},
 	{"metadata", 3, 6, false},
 	{"hash", 3, 2, false},
@@ -35,6 +36,7 @@ var lanes = []lane{
 	{"tiny", 4, 4, false},
 	{"thumb", 4, 0, false},
 	{"preview", 4, 0, false},
+	{"rendition", 4, 1, false},
 	{"analysis", 4, 1, false},
 }
 
@@ -49,6 +51,13 @@ func (photoJob) Kind() string { return "piktjure_photo" }
 type photoWorker struct {
 	river.WorkerDefaults[photoJob]
 	gallery *Gallery
+}
+
+func (w *photoWorker) Timeout(j *river.Job[photoJob]) time.Duration {
+	if j.Args.Task == "transcode" || j.Args.Task == "rendition" {
+		return 2 * time.Hour
+	}
+	return 0
 }
 
 func (w *photoWorker) NextRetry(j *river.Job[photoJob]) time.Time {
@@ -102,7 +111,7 @@ func (g *Gallery) setupRiver() error {
 	client, e := river.NewClient(driver, &river.Config{
 		Workers: workers, Queues: map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: g.Workers}},
 		FetchCooldown: 5 * time.Millisecond, FetchPollInterval: 50 * time.Millisecond,
-		JobTimeout: 5 * time.Minute, MaxAttempts: 3,
+		RescueStuckJobsAfter: 3 * time.Hour, JobTimeout: 5 * time.Minute, MaxAttempts: 3,
 	})
 	if e != nil {
 		return e
@@ -131,7 +140,13 @@ func (g *Gallery) startRiver(ctx context.Context) error {
 	}
 	g.wg.Go(func() {
 		defer func() {
-			if e := g.scheduler.client.Stop(context.Background()); e != nil {
+			stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if e := g.scheduler.client.Stop(stop); e != nil {
+				if errors.Is(e, context.DeadlineExceeded) {
+					_ = g.scheduler.client.StopAndCancel(context.Background())
+					return
+				}
 				log.Print(e)
 			}
 		}()
@@ -184,7 +199,7 @@ func (g *Gallery) dispatch(ctx context.Context) error {
 			if idle && len(batch) >= available {
 				break
 			}
-			if idle && l.kind == "analysis" {
+			if idle && (l.kind == "analysis" || l.kind == "rendition" || l.kind == "transcode") {
 				continue
 			}
 			if l.kind == "analysis" && g.Models == "" || l.kind == "places" && g.Cities == "" {
@@ -247,7 +262,7 @@ func (w *photoWorker) Work(ctx context.Context, j *river.Job[photoJob]) error {
 	// Return unstarted work to the outbox without a retry or a failed attempt.
 	running := g.activity.running.Add(1)
 	defer g.activity.running.Add(-1)
-	if (g.activity.idle.Load() && (int(running) > g.IdleWorkers || a.Task == "analysis")) ||
+	if (g.activity.idle.Load() && (int(running) > g.IdleWorkers || a.Task == "analysis" || a.Task == "rendition" || a.Task == "transcode")) ||
 		(a.Task == "analysis" && g.Models == "") || (a.Task == "places" && g.Cities == "") {
 		defer g.notifyJobs()
 		return g.write.exec("UPDATE jobs SET status='queued',river_id=NULL WHERE river_id=? AND status IN ('queued','running')", j.ID)

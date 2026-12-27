@@ -256,3 +256,135 @@ test('positions stay independent and unavailable local storage does not prevent 
   else delete globalThis.localStorage
  }
 })
+
+import {reviewShortcut,toggleSelection} from './.test/reviewKeys.js'
+test('X selects and Delete marks a file and processing shortcuts stay in the inbox',()=>{
+ for(const inbox of [true,false]){
+  for(const key of ['x','X']){
+   for(const red of [true,false])assert.deepEqual(reviewShortcut(key,inbox,red),{action:'select',advance:false})
+   assert.deepEqual(reviewShortcut('Delete',inbox,false),{action:'red',advance:false})
+   assert.equal(reviewShortcut('Delete',inbox,true),undefined)
+   assert.equal(reviewShortcut('Backspace',inbox,false),undefined)
+  }
+ }
+ for(const key of ['+','-','0'])assert.equal(reviewShortcut(key,false,false),undefined)
+ assert.deepEqual(reviewShortcut('-',true,false),{action:'red',advance:true})
+ assert.deepEqual(reviewShortcut('+',true,false),{action:'green',advance:true})
+})
+
+test('selection toggles exact files and preserves distinct copies',()=>{
+ const first={asset:1,path:'a.jpg',stamp:'one'}
+ const second={...first,path:'public/a.jpg'}
+ const both=toggleSelection(toggleSelection(new Map(),first),second)
+ assert.equal(both.size,2)
+ assert.deepEqual([...toggleSelection(both,{...first}).values()],[second])
+ assert.equal(toggleSelection(both,{...first,stamp:'changed'}).size,3)
+})
+
+import {listenPinch,zoomAxis} from './.test/pinch.js'
+test('pinching takes over zoom locally and leaves plain scrolling alone',()=>{
+ const el=new EventTarget(),calls=[]
+ const off=listenPinch(el,(...args)=>calls.push(args))
+ function send(type,props){
+  const event=Object.assign(new Event(type,{cancelable:true}),props)
+  el.dispatchEvent(event)
+  return event.defaultPrevented
+ }
+ const wheel={ctrlKey:true,deltaY:-10,clientX:40,clientY:20}
+ assert.equal(send('wheel',{...wheel,ctrlKey:false}),false)
+ assert.equal(send('wheel',wheel),true)
+ assert.ok(calls[0][0]>1)
+ assert.deepEqual(calls[0].slice(1),[40,20,true])
+ const finger={clientX:0,clientY:10}
+ assert.equal(send('touchstart',{touches:[finger]}),false)
+ assert.equal(send('touchstart',{touches:[finger,{...finger,clientX:20}]}),true)
+ send('touchmove',{touches:[finger,{...finger,clientX:30}]})
+ assert.deepEqual(calls.at(-1),[1.5,15,10,false])
+ send('touchend',{touches:[]})
+ off()
+ assert.equal(send('wheel',wheel),false)
+ assert.equal(zoomAxis(400,400,80,40,2,4).scroll,200)
+ assert.equal(zoomAxis(400,400,200,40,4,2).scroll,80)
+ assert.deepEqual(zoomAxis(800,300,0,400,1,2),{size:800,scroll:0})
+ assert.deepEqual(zoomAxis(800,300,0,400,2,4),{size:1200,scroll:200})
+ assert.deepEqual(reviewShortcut('=',true,false),reviewShortcut('+',true,false))
+ assert.equal(reviewShortcut('=',false,false),undefined)
+})
+
+test('WebKit zoom uses incremental scale, with no duplicate wheel zoom',()=>{
+ const el=new EventTarget()
+ el.getBoundingClientRect=()=>({left:0,top:0,width:400,height:500})
+ const calls=[]
+ const off=listenPinch(el,(...args)=>calls.push(args))
+ for(const scale of [1,1.5,3]){
+  el.dispatchEvent(Object.assign(new Event(scale===1?'gesturestart':'gesturechange',{cancelable:true}),{scale}))
+  el.dispatchEvent(Object.assign(new Event('wheel',{cancelable:true}),{ctrlKey:true,deltaY:-5}))
+ }
+ assert.deepEqual(calls,[[1,200,250,true],[1.5,200,250,false],[2,200,250,false]])
+ off()
+})
+
+test('Videos keeps the video filter when opening a viewer route',()=>{
+ const route=readRoute(galleryPath('Videos',new URLSearchParams('year=2026'),12))
+ assert.equal(route.page,'Videos')
+ assert.equal(timelineFilters(route.page,route.params,false).get('media'),'video')
+ assert.equal(timelineFilters('Timeline',route.params,false).has('media'),false)
+})
+
+import {gridPages} from './.test/dates.js'
+test('mobile rows stay full across months and page requests survive pinch zoom',()=>{
+ const periods=[3,97,1,345,27,9].map((n,i)=>({period:String(i),n}))
+ let requests
+ for(const cols of [2,3,4,5,7,9,16,24,51,100]){
+  const {sections,height}=layout(periods,cols,80,0,true)
+  const keys=[]
+  let count=0
+  for(const s of sections){
+   for(const p of gridPages(s,0,height,0,cols,80)){
+    keys.push([s.period,p.offset,p.limit])
+    for(let i=0;i<p.limit;i++){
+     const y=(s.top+p.top)/80+Math.floor((i+p.column)/cols)
+     assert.equal(y*cols+(i+p.column)%cols,count++)
+    }
+   }
+  }
+  assert.equal(height,Math.ceil(count/cols)*80)
+  if(requests)assert.deepEqual(keys,requests)
+  requests=keys
+ }
+})
+test('virtual pages include every visible tile for both grid layouts',()=>{
+ for(const cols of [2,5,9,17,99])for(const packed of [true,false]){
+  const heading=packed?0:64
+  const {sections,height}=layout([{period:'a',n:53},{period:'b',n:401}],cols,90,heading,packed)
+  for(const s of sections)for(let y=0;y<height;y+=405){
+   const pages=gridPages(s,y,y+460,heading,cols,90)
+   for(let i=0;i<s.n;i++){
+    const top=s.top+heading+Math.floor((i+(s.firstCol??0))/cols)*90
+    if(top<y+460&&top+90>y)assert.ok(pages.some(p=>i>=p.offset&&i<p.offset+p.limit))
+   }
+  }
+ }
+})
+import {listenSwipe} from './.test/pinch.js'
+test('swipes navigate only on deliberate one-finger horizontal movement at fit',()=>{
+ const el=new EventTarget(),moves=[]
+ let zoom=false
+ el.classList={contains:()=>zoom}
+ el.clientWidth=390
+ const stop=listenSwipe(el,d=>moves.push(d))
+ function send(type,x,y=100,count=1){
+  const pt={clientX:x,clientY:y,identifier:1}
+  el.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),{
+   touches:type==='touchend'?[]:Array(count).fill(pt),changedTouches:[pt]
+  }))
+ }
+ for(const [a,b,y] of [[250,80,112],[80,220,110],[200,192,100],[200,120,255]]){
+  send('touchstart',a);send('touchend',b,y)
+ }
+ send('touchstart',250);send('touchstart',250,100,2);send('touchend',50)
+ send('touchstart',250);send('touchcancel',230);send('touchend',50)
+ zoom=true;send('touchstart',250);send('touchend',50)
+ stop();zoom=false;send('touchstart',250);send('touchend',50)
+ assert.deepEqual(moves,[1,-1])
+})

@@ -5,6 +5,13 @@ import "strings"
 func specification() row {
 	paths := row{}
 	for key, summary := range map[string]string{
+		"GET photos/{id}/video":     "Video stream with byte range support",
+		"GET session":               "Check current browser approval without starting a request (204 or 401)",
+		"GET viewports":             "Most common device-pixel viewing sizes",
+		"POST viewport":             "Record a foreground media view",
+		"GET review":                "List processing photos or review history",
+		"GET review/image":          "Review thumbnail or 2048px preview",
+		"POST review":               "Mark, file or restore one reviewed file",
 		"GET display":               "Saved gallery appearance and timeline settings",
 		"POST display":              "Save gallery appearance and timeline settings",
 		"GET places/day":            "Last observed city for a calendar day, including carried-forward estimates",
@@ -43,7 +50,19 @@ func specification() row {
 		}
 		keys := ""
 		if path == "photos" || path == "map" || path == "facets" || path == "timeline" {
-			keys = "period q id place country folder public screenshot gps bbox camera make lens year month category person from to iso minIso maxIso focal minFocal maxFocal shutter aperture minAperture maxAperture"
+			keys = "media period q id place country folder public screenshot gps bbox camera make lens year month category person from to iso minIso maxIso focal minFocal maxFocal shutter aperture minAperture maxAperture"
+		}
+		if path == "review" && method == "GET" {
+			keys = "view"
+		}
+		if path == "review/image" {
+			keys = "path stamp id large play compatible"
+		}
+		if path == "photos/{id}/preview" || path == "photos/{id}/video" {
+			keys = "vw vh edge"
+		}
+		if path == "photos/{id}/video" {
+			keys += " stream compatible"
 		}
 		if path == "places/day" {
 			keys = "date"
@@ -69,6 +88,10 @@ func specification() row {
 		responses := row{"200": row{"description": summary}, "400": row{"description": "Request failed"}}
 		if strings.HasSuffix(path, "thumbnail") || strings.HasSuffix(path, "preview") {
 			responses["202"] = row{"description": "Queued. Retry after one second."}
+		}
+		if path == "photos/{id}/video" {
+			responses["206"] = row{"description": "Requested bytes"}
+			responses["202"] = row{"description": "Preparing compatible stream"}
 		}
 		op := row{"summary": summary, "parameters": params, "responses": responses}
 		if path == "activity" {
