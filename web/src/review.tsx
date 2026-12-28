@@ -8,8 +8,8 @@ import {reviewShortcut,type Mark} from './reviewKeys'
 type Item={path:string;stamp:string;state:string;id?:string;due?:number;error?:string;target?:string;base?:string}
 type Listing={items:Item[];root:string;inbox:string}
 const identity=(item:Item)=>item.path+'|'+item.stamp
-function imageURL(item:Item,trash:boolean,large=false){
- const params=new URLSearchParams(trash?{id:item.id!}:{path:item.path,stamp:item.stamp})
+export function imageURL(item:Pick<Item,'path'|'stamp'>&{id?:string|number},trash:boolean,large=false){
+ const params=new URLSearchParams(trash?{id:String(item.id)}:{path:item.path,stamp:item.stamp})
  if(large)params.set('large','1')
  return base+'review/image?'+params
 }
@@ -57,19 +57,35 @@ export function DeletionMark({asset,file}:{asset:number;file?:{path:string;stamp
  return <>{item&&selection.has(item)&&<small className="selected-note">✓ Selected</small>}
  {file?.label==='red'&&<div className="pending-deletion" role="status">Marked for Trash <button disabled={busy} onClick={()=>mark('clear')}>Undo</button></div>}</>
 }
+export function InboxControls({item,close}:{item:Pick<Item,'path'|'stamp'>;close:()=>void}){
+ const selection=useSelection()
+ const [busy,setBusy]=useState(false)
+ const file={source:'inbox' as const,path:item.path,stamp:item.stamp}
+ async function mark(action:Mark){
+  if(busy)return
+  setBusy(true)
+  try{
+   await api('review',{...file,action})
+   if(action==='red')close()
+   await client.invalidateQueries()
+  }catch(e){alert(String(e))}finally{setBusy(false)}
+ }
+ useKeys(mark,!busy&&!selection.busy,false,false,()=>selection.toggle(file))
+ return <small className="selected-note">{selection.has(file)?'✓ Selected · ':''}Processing</small>
+}
 function caption(i:Item){
  if(i.state==='green')return 'Keep'
  if(!i.due)return 'Unreviewed'
  const day=new Date(i.due*1000).toLocaleString()
  return (i.state==='red'?'Moves to Trash ':i.state==='filed'?'Undo available until ':'Deletes ')+day
 }
-export function Review({trash}:{trash:boolean}){
+export function Review({trash,start}:{trash:boolean;start?:string}){
  const selection=useSelection()
  const entry=(i:Item)=>({source:'inbox' as const,path:i.path,stamp:i.stamp})
  const query='review?view='+(trash?'trash':'inbox')
  const {data,error,refetch}=useData<Listing>(query)
  const [month,setMonth]=useState('2026-12')
- const [focus,setFocus]=useState('')
+ const [focus,setFocus]=useState(start??'')
  const [loaded,setLoaded]=useState('')
  const [broken,setBroken]=useState('')
  const [busy,setBusy]=useState(false)
@@ -101,7 +117,8 @@ export function Review({trash}:{trash:boolean}){
   setBusy(true)
   try{
    const result=await api<Item>('review',{source:'inbox',action,path:current.path,stamp:current.stamp})
-   const updated=action==='clear'?{path:current.path,stamp:current.stamp,state:''}:result
+   const updated=action==='clear'?{...current,state:'',due:undefined}:{...current,...result}
+   void client.invalidateQueries({predicate:q=>String(q.queryKey[0]).includes('inbox=1')||q.queryKey[0]==='neighbors'||String(q.queryKey[0]).startsWith('photos/-')})
    client.setQueryData<Listing>([query],old=>old&&({...old,items:old.items.map(i=>key(i)===focus?updated:i)}))
    void client.invalidateQueries({queryKey:['review?view=trash']})
    if(advance&&visible[idx+1]){setLoaded('');step(1)}

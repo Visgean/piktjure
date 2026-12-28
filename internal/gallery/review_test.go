@@ -38,6 +38,7 @@ func dueReview(t *testing.T, g *Gallery, id any) row {
 }
 func TestPhoneReview(t *testing.T) {
 	g, a := reviewFixture(t)
+	thumb := request(t, g.routes(nil), "review/image?path=phone.jpg&stamp="+a.str("stamp"))
 	a["action"] = "green"
 	mark, e := g.reviewAction(a)
 	must(t, e)
@@ -70,6 +71,9 @@ func TestPhoneReview(t *testing.T) {
 	if trash.str("state") != "trash" || trash.num("due") < time.Now().Add(retention-time.Minute).Unix() {
 		t.Fatal(trash)
 	}
+	if request(t, g.routes(nil), "review/cached-thumb?id="+mark.str("id")) != thumb {
+		t.Fatal("lost cache after trash move")
+	}
 	must(t, g.Scan())
 	paths, e := g.read.query("SELECT * FROM files WHERE path LIKE '.piktjure-trash/%'")
 	must(t, e)
@@ -81,6 +85,9 @@ func TestPhoneReview(t *testing.T) {
 	must(t, e)
 	if dueReview(t, g, mark["id"]) != nil {
 		t.Fatal("did not purge")
+	}
+	if _, err := os.Stat(g.reviewCache(a.str("stamp"))); !os.IsNotExist(err) {
+		t.Fatal("review thumbnail remained after purge")
 	}
 	if _, e = os.Stat(name); !os.IsNotExist(e) {
 		t.Fatal(e)

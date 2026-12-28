@@ -10,7 +10,7 @@ export function duration(seconds:number){
 export function useViewport(ref:RefObject<HTMLElement|null>,id:number,ids:Set<number>){
  const [box,setBox]=useState({width:0,height:0})
  const nearby=useRef<number[]>([])
- nearby.current=Array.from(ids).filter(i=>i!==id)
+ nearby.current=Array.from(ids).filter(i=>i!==id&&i>0)
  useLayoutEffect(()=>{
   const el=ref.current
   if(!el)return
@@ -26,7 +26,7 @@ export function useViewport(ref:RefObject<HTMLElement|null>,id:number,ids:Set<nu
   return ()=>{observer.disconnect();window.removeEventListener('resize',resize)}
  },[ref])
  useEffect(()=>{
-  if(!box.width)return
+  if(!box.width||id<0)return
   const timer=setTimeout(()=>{
    if(!document.hidden)void api('viewport',{id,...box,nearby:nearby.current}).catch(()=>{})
   },750)
@@ -61,7 +61,7 @@ export function Movie({url,poster,onReady}:{url:string;poster:string;onReady?:()
  },[state,compatible,initial])
  return <div className="movie" onClick={e=>e.stopPropagation()}>
  {state==='resolve'?<img src={poster} alt=""/>:state==='waiting'||state==='failed'?<><img src={poster} alt=""/><p role="status">{state==='waiting'?'Preparing a compatible video…':'Could not play this video.'}</p></>:
- <video key={state} controls playsInline preload="metadata" poster={poster} src={stream}
+ <video key={state} autoPlay muted controls playsInline poster={poster} src={stream}
   onLoadedMetadata={onReady} onError={()=>set(state==='original'?'waiting':'failed')}/>}
  </div>
 }

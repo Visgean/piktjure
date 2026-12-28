@@ -1,3 +1,4 @@
+import {People} from './people'
 import {DeviceSettings,Connection} from './pwa'
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -11,7 +12,7 @@ import {SelectionProvider} from './selection'
 import {Review} from './review'
 import { Viewer } from './viewer';
 import {DisplaySettings,Zoom,useDisplay,type Display} from './display'
-import {clearPositions,galleryPath,pages,readRoute} from './navigation'
+import {clearPositions,galleryPath,pages,personFilters,readRoute} from './navigation'
 import {usePosition} from './position'
 
 function locationRoute(){
@@ -78,17 +79,18 @@ function App() {
   return initial?<Gallery initial={initial}/>:null
 }
 function Gallery({initial}:{initial:Display}){
-  const {display,change:configure,error:saveError}=useDisplay(initial)
+  const [entry]=useState(locationRoute)
+  const {display,change:configure,error:saveError}=useDisplay(entry.focus?{...initial,mode:'All Photos'}:initial)
   const {mode,zoom,direction}=display
-  const [url, setURL] = useState(()=>locationRoute().path),
+  const [url, setURL] = useState(entry.path),
     [expanded, expand] = useState(false)
-  const [jump,setJump]=useState<string>()
+  const [jump,setJump]=useState<string|number|undefined>(entry.focus)
   const [status, setStatus] = useState<Status>(),
     [view, show] = useState<{
       id: number;
       index?: number;
     }|undefined>(()=>{
-      const id=locationRoute().photo
+      const id=entry.photo
       return id?{id,index:history.state?.index}:undefined
     });
   const [controls,setControls]=useState(false)
@@ -118,6 +120,7 @@ function Gallery({initial}:{initial:Display}){
   const sorted=timelineFilters(page,params,display.hideScreenshots)
   const scopedQuery=sorted.toString()
   if(chronological)sorted.set('sort',direction)
+  if(page==='Timeline')sorted.set('inbox','1')
   const query=sorted.toString()
   const timeline=useData<Period[]>('timeline?'+query,chronological)
   const facets = useData<Facets>('facets?' + query, browse && (!chronological || expanded) || page === 'Equipment');
@@ -160,6 +163,21 @@ function Gallery({initial}:{initial:Display}){
       folder: path
     }));
   }
+  function openTimeline(href:string){
+    const target=readRoute(href)
+    navigate('Timeline',target.params)
+    input('')
+    expand(false)
+    setControls(false)
+    if(mode!=='All Photos')configure({mode:'All Photos'})
+    setJump(target.focus)
+  }
+  function openPerson(person:string|number){
+    navigate('Timeline',personFilters(person))
+    input('')
+    expand(false)
+    if(mode!=='All Photos')configure({mode:'All Photos'})
+  }
   function openPlace(place:string){
     navigate('Timeline',new URLSearchParams({place,screenshot:'all'}))
   }
@@ -192,7 +210,7 @@ function Gallery({initial}:{initial:Display}){
     const stream = new EventSource(base + 'events');
     // Reading cached photographs may generate no network requests. Wake the
     // service on input, without letting a forgotten tab act as a heartbeat.
-    let updated=0,lastInput=Date.now(),idle=false
+    let updated=0,lastInput=Date.now(),idle=false,inboxVersion:string|undefined
     function activity(){
       const now=Date.now()
       if(document.hidden||now-lastInput<15000)return
@@ -207,6 +225,10 @@ function Gallery({initial}:{initial:Display}){
     stream.onmessage = e => {
       const s: Status = JSON.parse(e.data);
       setStatus(s);
+      if(inboxVersion!==undefined&&s.inboxVersion!==inboxVersion){
+        void client.invalidateQueries({predicate:q=>String(q.queryKey[0]).includes('inbox=1')||q.queryKey[0]==='neighbors'||q.queryKey[0]==='review?view=inbox'})
+      }
+      inboxVersion=s.inboxVersion
       if(s.idle){
         idle=true
         lastInput=0
@@ -296,7 +318,7 @@ function Gallery({initial}:{initial:Display}){
     </div>}
    </header>
    {saveError&&<p role="alert">Could not save preferences. <button onClick={()=>configure({})}>Retry</button></p>}
-   {(page==='Processing'||page==='Trash')&&<Review key={page} trash={page==='Trash'}/>}
+   {(page==='Processing'||page==='Trash')&&<Review key={url} trash={page==='Trash'} start={page==='Processing'?params.get('item')??undefined:undefined}/>}
    {page==='Settings'&&<><DisplaySettings display={display} change={configure}/><DeviceSettings/><form method="post" action="/logout" onSubmit={clearPositions}><button type="submit">Sign out</button></form></>}
    {isFolder&&<div className="crumb"><button onClick={()=>openFolder('')}>Folders</button>{dir&&dir.split('/').map((d,i)=><button key={i} onClick={()=>openFolder(dir.split('/').slice(0,i+1).join('/'))}> / {d}</button>)}</div>}
    {browse&&<>
@@ -325,7 +347,8 @@ function Gallery({initial}:{initial:Display}){
  {select('category', 'Orientation')}
  {page!=='Screenshots'&&<select aria-label="Screenshot filter" name="screenshot" defaultValue={params.get('screenshot')||''}><option value="">{hideByDefault?'Hide screenshots (default)':'All images'}</option>
  {hideByDefault&&<option value="all">All images</option>}<option value="1">Screenshots only</option>{(!hideByDefault||params.get('screenshot')==='0')&&<option value="0">Hide screenshots</option>}</select>}<select name="gps" defaultValue={params.get('gps') || ''}><option value="">All locations</option><option value="1">GPS</option><option value="0">No GPS</option></select><button className="primary">Apply</button></form>}
- <div className="chips">{filters.map(([k, v]) => <button key={k} onClick={() => change(k, '', k === 'public' ? 'Timeline' : page)}>{k==='camera'&&v==='any'?'Any camera':k === 'screenshot' ? (v==='1'?'Screenshots only':v==='all'?'All images':'Hide screenshots') : k === 'bbox' ? 'Map area' : k + ' · ' + v} ×</button>)}</div></>}
+ <div className="chips">{filters.map(([k, v]) => <button key={k} onClick={() => change(k, '', k === 'public' ? 'Timeline' : page)}>{k==='camera'&&v==='any'?'Any camera':k === 'screenshot' ? (v==='1'?'Screenshots only':v==='all'?'All images':'Hide screenshots') : k==='face'?'Likely face matches':k === 'bbox' ? 'Map area' : k + ' · ' + v} ×</button>)}</div></>}
+ {chronological&&params.has('face')&&total===1&&<p role="status">Only one photo matched this face.</p>}
  {facets.error&&<p>{facets.error.message}</p>}{timeline.error&&<p>{timeline.error.message}</p>}
  {album?.info && <article><Markdown components={{
           img: () => null,
@@ -347,10 +370,10 @@ function Gallery({initial}:{initial:Display}){
             delete: true
           })}>Remove</button></div>)}<h2>Tintinburgh</h2><div className="cards">{albums.data?.filter(a => !!a.meta.collect).map(card)}</div></>}
  {page === 'Equipment' && <div className="columns">{['camera', 'lens'].map(k => <section key={k}><h2>{k === 'camera' ? 'Cameras' : 'Lenses'}</h2>{k==='camera'&&<button className="line" onClick={()=>navigate('Cameras')}>Any camera<span>Exclude phones</span></button>}{facets.data?.[k].filter(x => x.value).map(x => <button className="line" key={x.value} onClick={() => change(k, x.value, 'Timeline')}>{x.value}<span>{fmt(x.n)}</span></button>)}</section>)}</div>}
- {page === 'People' && <>{!people.data?.length && <p>No people indexed yet. Run the optional local face worker to find faces.</p>}<div className="cards">{people.data?.map(p => <button className="album" key={p.name} onClick={() => change('person', p.name || '__unknown', 'Timeline')}><Picture id={p.id} />{p.name || 'Unidentified'} · {p.n}</button>)}</div></>}
+ {page === 'People' && (people.error?<p role="alert">{people.error.message}</p>:people.data&&<People people={people.data} open={openPerson} view={id=>pick(id)}/>)}
  {status && page === 'Tasks' && <Tasks state={status} />}
  {status && page === 'Settings' && <section><h2>Local storage</h2>{['root', 'data', 'cache', 'workers'].map(k => <div className="line" key={k}><strong>{k}</strong>{String(status[(k as keyof Status)])}</div>)}<p>Change paths and worker limits with the server startup flags. Only review actions can move or delete photos.</p></section>}
- </main>{view && <Viewer idle={status?.idle} openFolder={openFolder} openPlace={openPlace} openMap={openMap} pick={pick} query={query} index={view.index} id={view.id} close={closeViewer} />}</SelectionProvider>;
+ </main>{view && <Viewer openProcessing={item=>navigate('Processing',new URLSearchParams({item}))} openTimeline={openTimeline} openPerson={openPerson} idle={status?.idle} openFolder={openFolder} openPlace={openPlace} openMap={openMap} pick={pick} query={query} index={view.index} id={view.id} close={closeViewer} />}</SelectionProvider>;
 }
 // Keep a single React root when webpack replaces the application module.
 type HotData={root?:ReturnType<typeof createRoot>}

@@ -31,7 +31,7 @@ export function SelectionProvider({scope,children}:{scope:string;children:ReactN
   toggle:file=>{if(!busy)setEntries(old=>toggleSelection(old,file))},
   busy
  }),[entries,busy])
- const inbox=entries.values().next().value?.source==='inbox'
+ const inbox=Array.from(entries.values()).every(file=>file.source==='inbox')
  async function apply(action:Mark){
   if(!entries.size||busy)return
   if(action==='red'&&!confirm('Mark '+entries.size+' selected photos for Trash? They will move in 24 hours and be deleted 30 days later.'))return

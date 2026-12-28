@@ -65,7 +65,15 @@ The library viewer reports its available width and height in device pixels after
 
 Prepared copies use the photo or video's aspect ratio, up to 3840 pixels on the long side. A standard 2048px preview remains available for photos. Adaptive copies share a 20 GiB disk target, trimmed oldest first after each video and every 64 photos. Daily maintenance removes copies older than 30 days. Temporary files can require additional space. These limits exclude the regular photo cache.
 
+## People
+
+Open **People → Unassigned** to select one or more faces of the same person. Choose an existing name or type a new one and press **Assign**. Open the photo from the link under a face to see it in context. To correct an existing label, open the photo’s Info panel and select the face.
+
+Use **Hide** under a person to remove them from People and the name picker. Restore them from **People → Hidden**. This changes the shared People list only. Photos remain in the library and their face labels stay intact.
+
 ## Processing and Trash
+
+All Photos includes unreviewed and green phone uploads in date order. Items without a date appear at the end. Use **Info → Open in Processing** to review one. Red items leave the feed immediately. Filing is still manual. Inbox items support date and screenshot filters and stay outside equipment, people, location and text searches until indexed.
 
 Open **Processing** to review top-level photos and videos from the phone inbox. Open a photo, then press **+** or **=** for green, **−** for red or **0** to clear. Marking advances to the next photo. Choose the destination month and confirm **File green** to move all green uploads into `Photos/YYYY/phone/MM`. The initial choice is December 2026. Other uploads stay put. Videos follow the same review workflow. Nested folders and sidecars are untouched.
 
@@ -103,7 +111,7 @@ Linux, Go 1.26+, a C compiler, libheif and Little CMS 2 development files, and N
 - `PIKTJURE_TEST_ROOT="$HOME/Dropbox/Photos" make test` scans a real library into temporary state and runs sample jobs. This leaves no permanent catalogue.
 - `go test -buildvcs=false -race ./...` runs the race detector.
 
-Normal builds use country outlines from world-atlas and city labels from the public-domain IANA zone.tab. The offline build also supports a local equirectangular earth.jpg in web/dist. Optional detailed XYZ PNG tiles go under the data directory in `tiles/{z}/{x}/{y}.png`. Enable Local tiles on the map. All requests stay local.
+Normal builds use country outlines from world-atlas and city labels from the public-domain IANA zone.tab. The offline build also supports a local equirectangular earth.jpg in web/dist. Optional detailed XYZ PNG tiles go under the data directory in `tiles/{z}/{x}/{y}.png`. The map starts in **Offline** mode. Select **Local tiles** for your own tiles or **OpenStreetMap (online)** for street detail. Your browser remembers the choice on this device. Online mode requests map tiles directly from OpenStreetMap, revealing your IP, the gallery origin and the areas and zoom levels you view. Photo files, labels and search filters stay local. Select Offline to stop external requests.
 
 ## Gallery
 
@@ -113,13 +121,13 @@ Use the dropdowns for year, camera and lens. Filters adds dates, ISO, aperture, 
 
 On screens up to 880 CSS pixels wide, the photo roll opens as a continuous grid. Tap the floating menu to show navigation, filters and month headings. The date rail stays visible in focus mode. Swipe horizontally to change photos in the viewer or Processing. Pinch to zoom, then drag to pan. Return to fit before swiping to another photo. Info starts closed on mobile.
 
-Grid requests use stable 48-item pages across zoom levels. Existing tiles stay visible as columns change. Visible tiles above 540 device pixels can load a larger preview after settling.
+All Photos supports target widths from 18 to 330 pixels. At 48 pixels and below, the grid fills rows across months and pins the year near the left edge. Pinching anchors the row under the gesture. Slider and button changes anchor the center. The overview reads existing cached thumbnails in 240-item batches. Larger sizes use 48-item pages per month. Existing tiles stay visible as columns change. Visible tiles above 540 device pixels can load a larger preview after settling.
 
 The viewer reuses the visible grid thumbnail and loads a 2048px JPEG immediately. It prefetches up to three previews in each direction in the current filtered order. The first pinch to enlarge a photo loads the original JPEG, PNG, GIF or WebP behind the preview in the gallery, Processing and Trash. HEIC uses a full-resolution JPEG conversion. RAF and DNG use the largest available camera rendering or supported DNG decode. The preview stays visible if decoding fails.
 
 River automatically queues missing 2048px previews for existing and new assets under **Tasks → preview**. New previews use JPEG quality 85. Earlier previews are retained. The server reads originals to build the cache. Generation can consume substantial disk space. An average of 400 KiB per preview takes about 23 GiB for 60,000 photos.
 
-Browsers may reuse thumbnails and previews privately for five minutes with the same session cookie, then revalidate. Original downloads and API metadata use no-store. Sign-out clears the cookie and requests a browser cache clear. Revocation prevents new authenticated requests, but copies already on the device may remain visible.
+Browsers may reuse 480px thumbnails privately for a day and previews for five minutes with the same session cookie. The grid reuses complete batches in memory for up to five minutes. Stored batches revalidate against the server using ETags so unchanged JPEGs need no retransmission. Original downloads use no-store. Sign-out clears the cookie and requests a browser cache clear. Revocation prevents new authenticated requests, but copies already on the device may remain visible.
 
 Open folder follows the selected copy. All photos here finds every photo matched to the same city, including screenshots. Show on map opens the GPS position or the estimated city centre. Dashed gold markers include estimated positions.
 

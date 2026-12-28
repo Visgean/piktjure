@@ -218,3 +218,63 @@ export function wheelDistance(e:Pick<WheelEvent,'deltaX'|'deltaY'|'deltaMode'|'c
  if(speed===1||e.ctrlKey||e.metaKey||e.shiftKey||Math.abs(e.deltaX)>=Math.abs(e.deltaY))return 0
  return e.deltaY*speed*(e.deltaMode===1?16:e.deltaMode===2?viewport:1)
 }
+
+export const minZoom=18,maxZoom=330
+export const compactZoom=48
+export function compactSize(width:number,zoom:number){
+ const cols=Math.max(2,Math.round(width/zoom))
+ // Interpolate between a 5:3 contact sheet and ordinary square tiles.
+ const ratio=.6+.4*Math.max(0,Math.min(1,(zoom-24)/24))
+ return {cols,rowHeight:Math.max(1,Math.round(width/cols*ratio))}
+}
+
+type Layout={sections:Section[],cols:number,height:number,heading:number}
+export function photoAnchor(layout:Layout,xFraction:number,y:number){
+ const {sections,cols,height,heading}=layout
+ const col=Math.min(cols-1,Math.max(0,Math.floor(xFraction*cols)))
+ const ordinal=Math.floor(y/height)*cols+col
+ const s=sections.find(s=>s.firstCol!==undefined?s.offset+s.n>ordinal:s.top+s.height>y)??sections.at(-1)
+ if(!s)return
+ const row=Math.max(0,(y-s.top-heading)/height)
+ return {period:s.period,index:Math.max(0,Math.min(s.n-1,Math.floor(row)*cols+col-(s.firstCol??0))),part:row%1}
+}
+export function photoCenter(layout:Layout,index:number){
+ const s=layout.sections.find(s=>index>=s.offset&&index<s.offset+s.n)
+ if(s)return anchorTop(layout,{period:s.period,index:index-s.offset,part:.5})
+}
+
+export function anchorTop(layout:Layout,pos:NonNullable<ReturnType<typeof photoAnchor>>){
+ const s=layout.sections.find(s=>s.period===pos.period)
+ if(!s)return
+ return s.top+layout.heading+(Math.floor((pos.index+(s.firstCol??0))/layout.cols)+pos.part)*layout.height
+}
+
+// Use one page sequence across all months. Changing column count only
+// repositions the pages, leaving their requests and image nodes intact.
+export const compactPageSize=240
+export function compactPages(total:number,y:number,viewport:number,cols:number,height:number,speed:number){
+ const pad=Math.min(viewport*.2,Math.max(height*2,600/cols*height))
+ const lead=Math.min(viewport*.6,Math.abs(speed)*100)
+ const first=Math.max(0,Math.floor((y-pad-(speed<0?lead:0))/height)*cols)
+ const end=Math.min(total,Math.ceil((y+viewport+pad+(speed>0?lead:0))/height)*cols)
+ const pages=[]
+ for(let offset=Math.floor(first/compactPageSize)*compactPageSize;offset<end;offset+=compactPageSize){
+  pages.push({offset,limit:Math.min(compactPageSize,total-offset),top:Math.floor(offset/cols)*height,column:offset%cols})
+ }
+ return pages
+}
+
+export function yearBadges(sections:Section[],start:number,end:number){
+ const years=railYears(sections)
+ const badges=[]
+ let ceiling=Infinity
+ for(let i=years.length-1;i>=0;i--){
+  const year=years[i],top=year.sections[0].top
+  if(top>end)continue
+  const y=Math.min(Math.max(start,top),ceiling-32)
+  if(y+32<=start)break
+  badges.push({label:year.label,top:y})
+  ceiling=y
+ }
+ return badges
+}

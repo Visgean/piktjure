@@ -31,6 +31,9 @@ type Config struct {
 	Interval                                           time.Duration
 }
 type Gallery struct {
+	feed        inboxFeed
+	faceMatches faceMatchCache
+	snapshotMu  sync.Mutex
 	variantMu   sync.Mutex
 	fitsWritten atomic.Uint64
 	reviewMu    sync.Mutex

@@ -13,7 +13,7 @@ export function useMeasuredGrid(ref:RefObject<HTMLElement|null>,geometry:GridGeo
  },[geometry])
 }
 
-export function usePosition(ref:RefObject<HTMLElement|null>,key:string,ready:boolean,jump?:string){
+export function usePosition(ref:RefObject<HTMLElement|null>,key:string,ready:boolean,jump?:string|number){
  useLayoutEffect(()=>{
   const main=ref.current!
   if(!jump)main.scrollTop=0

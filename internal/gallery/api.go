@@ -1,6 +1,7 @@
 package gallery
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ func galleryPath(path string) bool {
 		return true
 	}
 	if id, ok := strings.CutPrefix(path, "/photos/"); ok {
-		n, e := strconv.ParseUint(id, 10, 53)
+		n, e := strconv.ParseUint(strings.TrimPrefix(id, "inbox-"), 10, 53)
 		return e == nil && n > 0
 	}
 	return false
@@ -61,6 +62,41 @@ func (g *Gallery) routes(web fs.FS) http.Handler {
 	}
 	return mux
 }
+
+// Grid batches mix JPEGs with mutable labels, paths and ordering. Always
+// validate a stored response before using it after a catalogue change.
+func (g *Gallery) serveGrid(w http.ResponseWriter, r *http.Request, q url.Values) error {
+	var rows []row
+	var err error
+	if q.Get("grid") == "cached" && q.Get("compact") != "1" {
+		rows, err = g.cachedRows(r, false)
+	} else {
+		rows, err = g.gridPage(r.Context(), q)
+	}
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Add("Vary", "Cookie")
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return nil
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if r.Method != "HEAD" {
+		_, _ = w.Write(data)
+	}
+	return nil
+}
+
 func (g *Gallery) status() (row, error) {
 	stats, e := g.read.query(`WITH recent AS (
         SELECT kind,count(*) n FROM jobs INDEXED BY recent
@@ -73,19 +109,43 @@ func (g *Gallery) status() (row, error) {
 		return nil, e
 	}
 	failed, e := g.read.query("SELECT kind,target,error,attempts,(SELECT path FROM files WHERE asset=jobs.target AND active=1 LIMIT 1) path FROM jobs WHERE status='failed' LIMIT 100")
-	return row{"queues": stats, "failed": failed, "paused": g.paused.Load(), "scanning": g.scanning.Load(), "last": g.last.Load(), "root": g.Root, "workers": g.workerLimit(), "max_workers": g.Workers, "idle": g.activity.idle.Load(), "gpu_counts": g.gpu.counts(), "resize": g.gpu.status(g.GPU, g.activity.idle.Load()), "data": g.Data, "cache": g.Cache}, e
+	var inboxVersion string
+	if g.Processing != "" {
+		if st, err := os.Stat(g.Processing); err == nil {
+			inboxVersion = fmt.Sprintf("%d-%d", st.ModTime().UnixNano(), g.feed.changes.Load())
+		}
+	}
+	return row{"inboxVersion": inboxVersion, "queues": stats, "failed": failed, "paused": g.paused.Load(), "scanning": g.scanning.Load(), "last": g.last.Load(), "root": g.Root, "workers": g.workerLimit(), "max_workers": g.Workers, "idle": g.activity.idle.Load(), "gpu_counts": g.gpu.counts(), "resize": g.gpu.status(g.GPU, g.activity.idle.Load()), "data": g.Data, "cache": g.Cache}, e
 }
 func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 	path := strings.TrimPrefix(r.URL.Path, prefix)
-	if path != "events" && path != "index/status" {
+	if path == "sync/catalogue.sqlite" && (r.Method == "GET" || r.Method == "HEAD") {
+		g.serveSnapshot(w, r)
+		return nil, nil
+	}
+	if r.Method == "PUT" && strings.HasPrefix(path, "sync/") {
+		g.syncEdit(w, r, strings.TrimPrefix(path, "sync/"))
+		return nil, nil
+	}
+	q := r.URL.Query()
+	cacheOnly := path == "photos/cached-thumbs" || path == "photos/thumb-manifest" || path == "photos" && q.Get("grid") == "cached" || strings.HasSuffix(path, "/cached-thumb")
+	if !cacheOnly && path != "events" && path != "index/status" {
 		g.touch()
 	}
 	if path == "activity" && r.Method == "POST" {
 		w.WriteHeader(http.StatusNoContent)
 		return nil, nil
 	}
-	q := r.URL.Query()
 	if r.Method == "POST" {
+		if path == "faces/assign" {
+			return g.assignFaces(w, r)
+		}
+		if path == "photos/cached-thumbs" {
+			return nil, g.cachedThumbs(w, r)
+		}
+		if path == "photos/match" || path == "apple/photos" {
+			return g.nativeImport(path, http.MaxBytesReader(w, r.Body, 1<<20))
+		}
 		var a row
 		if r.ContentLength != 0 {
 			if e := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&a); e != nil {
@@ -142,6 +202,8 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 				}
 				return c.exec("UPDATE files SET asset=asset WHERE asset=?", a["id"])
 			})
+		case "people/visibility":
+			return g.personVisibility(a)
 		case "faces/name":
 			return row{}, g.nameFace(a)
 		case "analysis":
@@ -159,8 +221,8 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 	switch path {
 	case "review":
 		return g.reviewList(q.Get("view"))
-	case "review/image":
-		return nil, g.reviewImage(w, r)
+	case "review/image", "review/cached-thumb":
+		return nil, g.reviewImage(w, r, path == "review/cached-thumb")
 	case "viewports":
 		return g.read.query("SELECT width,height,views FROM viewports ORDER BY views DESC,last DESC LIMIT 10")
 	case "openapi.json":
@@ -171,12 +233,17 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 		return g.placeDay(q.Get("date"))
 	case "timeline":
 		return g.timeline(q)
+	case "photos/thumb-manifest":
+		return g.cachedRows(r, true)
 	case "photos":
+		if q.Get("grid") == "cached" {
+			return nil, g.serveGrid(w, r, q)
+		}
 		if q.Has("around") {
 			return g.photoRows(q, "a.id")
 		}
 		if q.Get("grid") == "1" {
-			return g.gridPage(r.Context(), q)
+			return nil, g.serveGrid(w, r, q)
 		}
 		return g.photos(q)
 	case "facets":
@@ -190,7 +257,9 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "saved":
 		return g.read.query("SELECT * FROM saved ORDER BY name")
 	case "people":
-		return g.read.query("SELECT name,count(distinct asset) n,min(asset) id FROM faces WHERE asset IN(SELECT asset FROM files WHERE active=1) GROUP BY name ORDER BY n DESC")
+		return g.people(q.Get("hidden"))
+	case "faces/unassigned":
+		return g.unassigned(q)
 	case "similar":
 		return g.similar(q.Get("id"))
 	case "events":
@@ -224,6 +293,13 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 	parts := strings.Split(path, "/")
 	if len(parts) >= 2 && parts[0] == "photos" {
 		id, e := strconv.ParseInt(parts[1], 10, 64)
+		if e == nil && id < 0 && len(parts) <= 3 {
+			kind := ""
+			if len(parts) == 3 {
+				kind = parts[2]
+			}
+			return g.feedPhoto(w, r, id, kind)
+		}
 		if e != nil || id < 1 {
 			return nil, errors.New("invalid id")
 		}
@@ -234,7 +310,7 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 		if k == "video" {
 			return nil, g.playVideo(w, r, id)
 		}
-		if k == "thumb" || k == "thumbnail" || k == "preview" || k == "original" {
+		if k == "cached-thumb" || k == "thumb" || k == "thumbnail" || k == "preview" || k == "original" {
 			if k == "thumbnail" {
 				k = "thumb"
 			}
@@ -256,9 +332,16 @@ func (g *Gallery) api(w http.ResponseWriter, r *http.Request) (any, error) {
 			return json.RawMessage(item.str("exif")), nil
 		}
 		delete(item, "exif")
+		metadata, err := g.read.query("SELECT metadata FROM apple_metadata WHERE asset=?", id)
+		if err != nil {
+			return nil, err
+		}
+		if len(metadata) > 0 {
+			item["apple_photos"] = json.RawMessage(metadata[0].str("metadata"))
+		}
 		for key, sql := range map[string]string{"locations": `SELECT path,size,public,description,alt,stamp,
  (SELECT state FROM review WHERE base=(SELECT value FROM settings WHERE key='root') AND path=files.path AND stamp=files.stamp AND state IN ('green','red')) label
- FROM files WHERE asset=? AND active=1 ORDER BY path`, "notes": "SELECT source,text FROM notes WHERE asset=?", "faces": "SELECT id,box,name,confirmed FROM faces WHERE asset=?"} {
+ FROM files WHERE asset=? AND active=1 ORDER BY path`, "notes": "SELECT source,text FROM notes WHERE asset=?", "faces": "SELECT id,box,name,confirmed,model FROM faces WHERE asset=?"} {
 			if item[key], e = g.read.query(sql, id); e != nil {
 				return nil, e
 			}
@@ -349,6 +432,10 @@ func (g *Gallery) media(w http.ResponseWriter, r *http.Request, id int64, k stri
 		http.ServeContent(w, r, p, info.ModTime(), file)
 		return nil
 	}
+	cachedOnly := k == "cached-thumb"
+	if cachedOnly {
+		k = "thumb"
+	}
 	name := g.cache(fmt.Sprint(id), k)
 	if k == "preview" && (r.URL.Query().Has("edge") || r.URL.Query().Has("vw")) {
 		if fit := g.bestVariant(fmt.Sprint(id), requestedEdge(r.URL.Query(), rows[0], 2048), false); fit != "" {
@@ -357,6 +444,10 @@ func (g *Gallery) media(w http.ResponseWriter, r *http.Request, id int64, k stri
 	}
 	file, e = os.Open(name)
 	if e != nil {
+		if cachedOnly {
+			http.NotFound(w, r)
+			return nil
+		}
 		e = g.requestImage(r.Context(), k, id)
 		if e != nil {
 			return e
@@ -370,11 +461,19 @@ func (g *Gallery) media(w http.ResponseWriter, r *http.Request, id int64, k stri
 	if e != nil {
 		return e
 	}
-	// Only successful derivatives are reusable. Separate browser sessions
-	// and revalidate against the actual derivative after the short freshness window.
-	w.Header().Set("Cache-Control", "private, max-age=300, must-revalidate")
+	if cachedOnly && (!i.Mode().IsRegular() || i.Size() == 0) {
+		http.NotFound(w, r)
+		return nil
+	}
+	// Full thumbnails are stable per asset. A preview may be upgraded
+	// shortly after the first request as viewport variants finish.
+	if k == "thumb" {
+		w.Header().Set("Cache-Control", "private, max-age=86400, must-revalidate")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=300, must-revalidate")
+	}
 	w.Header().Add("Vary", "Cookie")
-	w.Header().Set("ETag", fmt.Sprintf(`"%x-%x"`, i.ModTime().UnixNano(), i.Size()))
+	w.Header().Set("ETag", derivativeTag(i))
 	http.ServeContent(w, r, name, i.ModTime(), file)
 	return nil
 }

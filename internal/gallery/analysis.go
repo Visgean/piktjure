@@ -15,6 +15,9 @@ func vector(x any) []float64 {
 	}
 	return v
 }
+
+const faceThreshold = 0.55
+
 func cosine(a, b []float64) float64 {
 	if len(a) != len(b) || len(a) == 0 {
 		return -1
@@ -75,7 +78,7 @@ func storeAnalysis(c conn, a row) error {
 			return e
 		}
 		name := ""
-		best := 0.55
+		best := faceThreshold
 		for _, f := range known {
 			var w []float64
 			_ = json.Unmarshal([]byte(f.str("embedding")), &w)
@@ -139,7 +142,7 @@ func (g *Gallery) nameFace(a row) error {
 				if e = json.Unmarshal([]byte(candidate.str("embedding")), &other); e != nil {
 					return e
 				}
-				if cosine(seed, other) > .55 {
+				if cosine(seed, other) > faceThreshold {
 					if e = c.exec("UPDATE faces SET name=? WHERE id=?", name, last); e != nil {
 						return e
 					}

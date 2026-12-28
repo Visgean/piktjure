@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { api, base, type Pick } from './api';
@@ -22,6 +22,7 @@ export function Atlas({
   pick: Pick;
   filter: (box: string) => void;
 }) {
+  const [tileError,setTileError]=useState(false);
   const el = useRef<HTMLDivElement>(null);
   const instance = useRef<L.Map | null>(null);
   useEffect(() => {
@@ -35,16 +36,31 @@ export function Atlas({
       maxBounds: [[-86, -190], [86, 190]]
     }).setView(centered?[lat,lon]:[44,12],centered?13:3);
     instance.current = map;
-    const labels = L.layerGroup().addTo(map),
-      markers = L.layerGroup().addTo(map);
-    const tiles = L.tileLayer(base + 'tiles/{z}/{x}/{y}.png', {
-      noWrap: true
+    const labels = L.layerGroup(), markers = L.layerGroup().addTo(map);
+    const offline = L.layerGroup([labels]);
+    const local = L.tileLayer(base + 'tiles/{z}/{x}/{y}.png', {noWrap:true, maxZoom:19});
+    const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom:19, noWrap:true, referrerPolicy:'origin', updateWhenIdle:true,
+      attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>'
     });
-    L.control.layers({}, {
-      'Local tiles': tiles
-    }, {
-      collapsed: false
-    }).addTo(map);
+    L.control.attribution({prefix:false}).addTo(map);
+    const key='piktjure.map.provider';
+    let selected = 'offline';
+    try { selected = localStorage.getItem(key) || selected } catch {}
+    const layer = selected==='osm' ? streets : selected==='local' ? local : offline;
+    setTileError(false);
+    for(const tiles of [local,streets]){
+      tiles.on('tileerror',()=>{if(map.hasLayer(tiles))setTileError(true)});
+      tiles.on('tileload',()=>{if(map.hasLayer(tiles))setTileError(false)});
+    }
+    layer.addTo(map);
+    L.control.layers({
+      'Offline':offline, 'OpenStreetMap (online)':streets, 'Local tiles':local
+    }, {}, {collapsed:false}).addTo(map);
+    map.on('baselayerchange',e=>{
+      setTileError(false);
+      try { localStorage.setItem(key,e.layer===streets?'osm':e.layer===local?'local':'offline') } catch {}
+    });
     let live = true,
       sequence = 0;
     let places: [number, number, string][] = [];
@@ -57,7 +73,7 @@ export function Atlas({
           fillColor: 'var(--land)',
           fillOpacity: 0.82
         }
-      }).addTo(map);
+      }).addTo(offline);
     }).catch(() => {
       // An offline development build can supply an equirectangular image.
       if (!live) return;
@@ -73,7 +89,7 @@ export function Atlas({
         }
         L.imageOverlay(canvas.toDataURL(), [[-85.051129, -180], [85.051129, 180]], {
           opacity: .6
-        }).addTo(map);
+        }).addTo(offline);
       };
       earth.src = '/earth.jpg';
     });
@@ -82,6 +98,7 @@ export function Atlas({
       if (live) label();
     });
     function label() {
+      if(!map.hasLayer(offline))return;
       labels.clearLayers();
       const occupied = new Set<string>();
       for (const [lat, lon, name] of places) {
@@ -105,10 +122,13 @@ export function Atlas({
       const ticket = ++sequence,
         params = new URLSearchParams(query);
       params.set('zoom', String(map.getZoom()));
+      if(!params.has('bbox')) params.set('bbox',map.getBounds().pad(.1).toBBoxString());
       const data = await api<Cluster[]>('map?' + params);
       if (!live || ticket !== sequence) return;
       markers.clearLayers();
+      const viewport=map.getBounds().pad(.1);
       for (const c of data) {
+        if(!viewport.contains([c.lat,c.lon])) continue;
         const size = c.n === 1 ? 38 : 46;
         const icon = L.divIcon({
           className: 'cluster'+(c.inferred?' estimated':''),
@@ -126,6 +146,7 @@ export function Atlas({
         });
       }
     }
+    offline.on('add',label);
     map.on('moveend', load);
     load();
     return () => {
@@ -133,5 +154,5 @@ export function Atlas({
       map.remove();
     };
   }, [query]);
-  return <div className="atlas"><div ref={el} /><button className="primary" onClick={() => filter(instance.current!.getBounds().toBBoxString())}>Browse this area ↗</button></div>;
+  return <div className="atlas"><div ref={el} />{tileError&&<span className="tile-error" role="status">Tiles unavailable. Try Offline.</span>}<button className="primary" onClick={() => filter(instance.current!.getBounds().toBBoxString())}>Browse this area ↗</button></div>;
 }

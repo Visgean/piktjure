@@ -1,6 +1,28 @@
 export const pages=['Timeline','Cameras','Videos','Folders','Public','Screenshots','Map','Equipment','Collections','People','Processing','Trash','Tasks','Settings']
 const paths=pages.map(page=>page==='Timeline'?'photos':page.toLowerCase())
 
+function photoKey(id:number){
+ return id<0?'inbox-'+Math.abs(id):String(id)
+}
+function photoID(key:string|null){
+ if(!key||!(/^(inbox-)?[0-9]+$/).test(key))return
+ const id=Number(key.replace(/^inbox-/,'-'))
+ if(Number.isSafeInteger(id)&&id!==0)return id
+}
+
+export function allPhotosLink(id:number,screenshot:boolean){
+ const params=new URLSearchParams({focus:photoKey(id)})
+ if(screenshot)params.set('screenshot','all')
+ return galleryPath('Timeline',params)
+}
+
+export function personFilters(person:string|number){
+ const params=new URLSearchParams({screenshot:'all'})
+ if(typeof person==='number')params.set('face',String(person))
+ else params.set('person',person)
+ return params
+}
+
 export function galleryPath(page:string,filters:URLSearchParams,id?:number){
  const params=new URLSearchParams(filters)
  params.delete('page')
@@ -8,7 +30,7 @@ export function galleryPath(page:string,filters:URLSearchParams,id?:number){
  if(page==='Public')params.delete('public')
  if(id){
   if(page!=='Timeline')params.set('source',path.slice(1))
-  path='/photos/'+id
+  path='/photos/'+photoKey(id)
  }else if(page==='Folders'){
   const folder=params.get('folder')
   if(folder)path+='/'+folder.split('/').map(encodeURIComponent).join('/')
@@ -21,8 +43,7 @@ export function readRoute(url:string){
  const [path,search]=url.split(/\?(.*)/s)
  const params=new URLSearchParams(search)
  const [,name,...parts]=path.replace(/\/$/,'').split('/')
- const id=name==='photos'&&/^\d+$/.test(parts[0])?Number(parts[0]):0
- const photo=Number.isSafeInteger(id)&&id>0?id:undefined
+ const photo=name==='photos'?photoID(parts[0]):undefined
  const legacy=params.get('page')||'Timeline'
  const source=photo?params.get('source')||'photos':name
  let page=pages[paths.indexOf(source)]??(pages.includes(legacy)?legacy:'Timeline')
@@ -35,7 +56,10 @@ export function readRoute(url:string){
   }else if(!params.has('folder'))params.set('folder','')
  }
  if(page==='Public')params.set('public','true')
- return {page,params,photo,path:galleryPath(page,params)}
+ // Consume the target once so normal scrolling and reload restoration take over.
+ const focus=page==='Timeline'&&!photo?photoID(params.get('focus')):undefined
+ params.delete('focus')
+ return {page,params,photo,focus,path:galleryPath(page,params)}
 }
 
 export type Position={top:number,period?:string,item?:number,offset?:number}

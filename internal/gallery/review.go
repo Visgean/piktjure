@@ -96,13 +96,26 @@ func (g *Gallery) reviewList(view string) (row, error) {
 		if r == nil || r.str("stamp") != stamp(st) {
 			r = row{"path": name, "stamp": stamp(st), "state": ""}
 		}
+		r["size"] = st.Size()
+		r["media"] = "photo"
+		if isVideo(name) {
+			r["media"] = "video"
+		}
+		r["screenshot"] = flag(screenName.MatchString(name))
+		if date := filenameDate(name); date != "" {
+			r["taken"] = date
+			r["source"] = "filename"
+		}
 		items = append(items, r)
+	}
+	if err := g.reviewHints(items); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(items, func(a, b row) int { return strings.Compare(a.str("path"), b.str("path")) })
 	return row{"items": items, "root": g.Root, "inbox": g.Processing}, nil
 }
 
-func (g *Gallery) reviewImage(w http.ResponseWriter, r *http.Request) error {
+func (g *Gallery) reviewImage(w http.ResponseWriter, r *http.Request, cached bool) error {
 	q := r.URL.Query()
 	base, p, s := g.Processing, q.Get("path"), q.Get("stamp")
 	if id := q.Get("id"); id != "" {
@@ -111,6 +124,10 @@ func (g *Gallery) reviewImage(w http.ResponseWriter, r *http.Request) error {
 			return e
 		}
 		if len(rows) != 1 {
+			if cached {
+				http.NotFound(w, r)
+				return nil
+			}
 			return os.ErrNotExist
 		}
 		x := rows[0]
@@ -132,15 +149,47 @@ func (g *Gallery) reviewImage(w http.ResponseWriter, r *http.Request) error {
 	}
 	dir, e := reviewDir(filepath.Join(base, folder(p)))
 	if e != nil {
+		if cached {
+			http.NotFound(w, r)
+			return nil
+		}
 		return e
 	}
 	defer dir.Close()
 	f, e := reviewed(dir, filepath.Base(p), s)
 	if e != nil {
+		if cached {
+			http.NotFound(w, r)
+			return nil
+		}
 		return e
 	}
 	defer f.Close()
-	if isVideo(p) {
+	name := g.reviewCache(s)
+	video := isVideo(p)
+	thumb := video && !q.Has("play") || !video && q.Get("inline") != "1" && q.Get("large") != "1"
+	if (cached || thumb) && serveReviewCache(w, name) {
+		return nil
+	}
+	if cached {
+		rows, err := g.read.query("SELECT asset FROM files WHERE stamp=? AND asset IS NOT NULL LIMIT 1", s)
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 && serveReviewCache(w, g.cache(rows[0].str("asset"), "thumb")) {
+			return nil
+		}
+		if !video {
+			if data := embeddedReviewJPEG(f); data != nil {
+				reviewHeaders(w)
+				_, err = w.Write(data)
+				return err
+			}
+		}
+		http.NotFound(w, r)
+		return nil
+	}
+	if video {
 		if q.Has("play") {
 			return g.playReview(w, r, f, s)
 		}
@@ -148,9 +197,7 @@ func (g *Gallery) reviewImage(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		w.Header().Set("Content-Type", "image/jpeg")
-		w.Header().Set("Cache-Control", "private, max-age=600")
-		return jpeg.Encode(w, m.pixels, &jpeg.Options{Quality: 82})
+		return g.sendReviewThumb(w, name, m.pixels, 82)
 	}
 	if q.Get("inline") == "1" {
 		info, err := f.Stat()
@@ -174,14 +221,17 @@ func (g *Gallery) reviewImage(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=600")
+	if thumb {
+		return g.sendReviewThumb(w, name, img, 85)
+	}
+	reviewHeaders(w)
 	return jpeg.Encode(w, img, &jpeg.Options{Quality: 85})
 }
 
 func (g *Gallery) reviewAction(a row) (row, error) {
 	g.reviewMu.Lock()
 	defer g.reviewMu.Unlock()
+	defer g.invalidateInbox()
 	action := a.str("action")
 	if action == "undo" || action == "file" {
 		if e := g.reviewDueForRecovery(a.str("id")); e != nil {
@@ -343,6 +393,9 @@ func (g *Gallery) reviewMove(r row, op, dest string) error {
 	return g.finishReview(r, op, dest, digest)
 }
 func (g *Gallery) finishReview(r row, op, dest, digest string) error {
+	if op == "purge" {
+		_ = os.Remove(g.reviewCache(r.str("stamp")))
+	}
 	// The filesystem watcher coalesces file events. Do not start a full
 	// library scan for every photo in a batch.
 	return g.write.tx(func(c conn) error {
@@ -471,6 +524,7 @@ func (g *Gallery) reviewDue(id string) error {
 	case "trash":
 		return g.reviewMove(r, "purge", "")
 	case "filed":
+		_ = os.Remove(g.reviewCache(r.str("stamp")))
 		return g.write.exec("DELETE FROM review WHERE id=?", id)
 	}
 	return nil

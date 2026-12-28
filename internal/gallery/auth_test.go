@@ -39,7 +39,11 @@ func TestNetworkApproval(t *testing.T) {
 		}
 		return w
 	}
-	if !strings.Contains(call("GET", "/", "", 200).Body.String(), "Request access") {
+	entry := call("GET", "/", "", 200)
+	if csp := entry.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "img-src 'self' data: https://tile.openstreetmap.org;") || strings.Count(csp, "https:") != 1 {
+		t.Fatalf("unexpected external content policy %q", csp)
+	}
+	if !strings.Contains(entry.Body.String(), "Request access") {
 		t.Fatal("missing request form")
 	}
 	for _, path := range []string{"/api/v1/session", "/main.js", "/api/v1/photos", "/api/v1/photos/1/original", "/api/v1/events", "/api/v1/photos/1/exif", "/revision.json"} {

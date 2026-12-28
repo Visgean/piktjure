@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -107,6 +108,15 @@ func galleryReturn(raw string) string {
 	return u.RequestURI()
 }
 
+const pairPath = prefix + "session/pair"
+
+func pendingPair(w http.ResponseWriter, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", "2")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(row{"code": code})
+}
+
 func (g *Gallery) requestAccess(w http.ResponseWriter, r *http.Request) {
 	token := rand.Text()
 	code := rand.Text()[:8]
@@ -132,6 +142,10 @@ func (g *Gallery) requestAccess(w http.ResponseWriter, r *http.Request) {
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	log.Printf("Browser requesting access from %s. To allow it, type approve followed by the code shown in your browser.", peer)
 	g.sessionCookie(w, r, token, requestSeconds)
+	if r.URL.Path == pairPath {
+		pendingPair(w, code)
+		return
+	}
 	http.Redirect(w, r, galleryReturn(r.URL.Query().Get("next")), http.StatusSeeOther)
 }
 
@@ -147,6 +161,14 @@ func (g *Gallery) redeem(w http.ResponseWriter, r *http.Request, token string) {
 	}
 	if len(rows) == 1 {
 		g.sessionCookie(w, r, fresh, sessionSeconds)
+	}
+	if r.URL.Path == pairPath {
+		if len(rows) != 1 {
+			http.Error(w, "Approval expired or already used", 401)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	http.Redirect(w, r, galleryReturn(r.URL.RequestURI()), http.StatusSeeOther)
 }
@@ -169,7 +191,7 @@ func (g *Gallery) Handler(web fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		if !validHost(r) && g.PublicOrigin != "https://"+r.Host {
 			http.Error(w, "invalid host", 403)
 			return
@@ -208,6 +230,19 @@ func (g *Gallery) Handler(web fs.FS) http.Handler {
 		access, e := g.access(token)
 		if e != nil {
 			http.Error(w, "Access check unavailable", 503)
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == pairPath {
+			switch {
+			case access == nil:
+				g.requestAccess(w, r)
+			case access["code"] == nil && access.num("approved") == 1:
+				w.WriteHeader(http.StatusNoContent)
+			case access.num("approved") == 1:
+				g.redeem(w, r, token)
+			default:
+				pendingPair(w, access.str("code"))
+			}
 			return
 		}
 		if r.URL.Path == "/login" && r.Method == "POST" {

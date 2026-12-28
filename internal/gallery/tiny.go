@@ -46,19 +46,29 @@ func (g *Gallery) backfillTiny(ctx context.Context, id string) error {
 // A virtual grid block needs only captions, IDs and a small first paint.
 // JSON encodes the JPEG bytes as base64 in the same authenticated response.
 func (g *Gallery) gridPage(ctx context.Context, q url.Values) ([]row, error) {
-	rows, e := g.photoRows(q, videoFields+`,a.id,taken,camera,f.path,f.stamp,f.description,f.alt,
+	rows, e := g.feedGrid(q, videoFields+`,a.id,taken,camera,f.path,f.stamp,f.description,f.alt,
  (SELECT state FROM review WHERE base=(SELECT value FROM settings WHERE key='root')
  AND path=f.path AND stamp=f.stamp AND state IN ('green','red')) label`)
 	if e != nil {
 		return nil, e
 	}
+	cachedOnly := q.Get("grid") == "cached"
 	var missing []string
 	for _, r := range rows {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if r.num("id") < 0 {
+			continue
+		}
 		if jpeg, e := os.ReadFile(g.cache(r.str("id"), "tiny")); e == nil {
 			r["tiny"] = jpeg
+		} else if cachedOnly {
+			// A dense overview may show thousands of tiles. Use only existing
+			// derivatives, without scheduling a repair or opening an original.
+			if thumb, err := os.ReadFile(g.cache(r.str("id"), "thumb")); err == nil {
+				r["tiny"] = thumb
+			}
 		} else if os.IsNotExist(e) {
 			if _, err := os.Stat(g.cache(r.str("id"), "thumb")); err == nil {
 				missing = append(missing, r.str("id"))

@@ -12,11 +12,13 @@ CREATE INDEX IF NOT EXISTS lens ON assets(lens,taken);
 CREATE INDEX IF NOT EXISTS years ON assets(substr(taken,1,4));
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,folder TEXT,asset INTEGER,size INTEGER,stamp TEXT,
  public INTEGER,active INTEGER,description TEXT DEFAULT '',alt TEXT DEFAULT '',pos INTEGER);
+CREATE INDEX IF NOT EXISTS file_stamp ON files(stamp);
 CREATE INDEX IF NOT EXISTS locations ON files(asset,active);
 CREATE INDEX IF NOT EXISTS folders ON files(folder,active);
 CREATE INDEX IF NOT EXISTS published ON files(public,active,asset);
 CREATE TABLE IF NOT EXISTS albums(path TEXT PRIMARY KEY,parent TEXT,stamp TEXT,info TEXT DEFAULT '',meta TEXT DEFAULT '{}',secret INTEGER DEFAULT 0,active INTEGER);
 CREATE INDEX IF NOT EXISTS children ON albums(parent,active);
+CREATE TABLE IF NOT EXISTS apple_metadata(asset INTEGER PRIMARY KEY,metadata TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notes(asset INTEGER,source TEXT,text TEXT,PRIMARY KEY(asset,source));
 CREATE TABLE IF NOT EXISTS saved(name TEXT PRIMARY KEY,query TEXT);
 CREATE TABLE IF NOT EXISTS jobs(kind TEXT,target TEXT,model TEXT DEFAULT '',version INTEGER DEFAULT 1,status TEXT DEFAULT 'queued',
@@ -34,7 +36,16 @@ CREATE TRIGGER IF NOT EXISTS edit_search AFTER UPDATE OF description,alt,asset O
 END;
 
 CREATE TABLE IF NOT EXISTS faces(id INTEGER PRIMARY KEY,asset INTEGER,box TEXT,embedding TEXT,name TEXT DEFAULT '',confirmed INTEGER DEFAULT 0,model TEXT,UNIQUE(asset,box,model));
+-- Invalidate the in-memory match list only when recognition inputs change.
+CREATE TABLE IF NOT EXISTS face_revision(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL);
+INSERT OR IGNORE INTO face_revision VALUES(1,0);
+CREATE TRIGGER IF NOT EXISTS face_added AFTER INSERT ON faces BEGIN UPDATE face_revision SET version=version+1; END;
+CREATE TRIGGER IF NOT EXISTS face_removed AFTER DELETE ON faces BEGIN UPDATE face_revision SET version=version+1; END;
+CREATE TRIGGER IF NOT EXISTS face_changed AFTER UPDATE OF embedding,model,box,asset ON faces BEGIN UPDATE face_revision SET version=version+1; END;
+CREATE INDEX IF NOT EXISTS faces_asset ON faces(asset);
 CREATE INDEX IF NOT EXISTS people ON faces(name,asset);
+CREATE TABLE IF NOT EXISTS hidden_people(name TEXT PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS unnamed_faces ON faces(id) WHERE name='';
 CREATE TABLE IF NOT EXISTS vectors(asset INTEGER,model TEXT,embedding TEXT,PRIMARY KEY(asset,model));
 CREATE INDEX IF NOT EXISTS preferred ON files(asset,active,public DESC);
 CREATE INDEX IF NOT EXISTS by_category ON assets(category);

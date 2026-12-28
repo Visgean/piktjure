@@ -130,6 +130,17 @@ func (g *Gallery) buildFilter(q url.Values, assetsOnly bool) (filter, error) {
 	if cc := q.Get("country"); cc != "" {
 		f.add("a.id IN (SELECT asset FROM asset_places JOIN place_names USING(location) WHERE cc=?)", strings.ToUpper(cc))
 	}
+	if q.Has("face") {
+		id, err := strconv.ParseInt(q.Get("face"), 10, 64)
+		if err != nil || id < 1 {
+			return f, fmt.Errorf("invalid face id")
+		}
+		ids, err := g.matchingAssets(id)
+		if err != nil {
+			return f, err
+		}
+		f.add("a.id IN (SELECT value FROM json_each(?))", ids)
+	}
 	if v := q.Get("person"); v != "" {
 		f.add("a.id IN (SELECT asset FROM faces WHERE name=?)", conditional(v == "__unknown", "", v))
 	}
@@ -170,7 +181,7 @@ func intParam(q url.Values, key string, def, low, high int) int {
 }
 
 const videoFields = "(SELECT duration FROM videos WHERE asset=a.id) duration,(SELECT codec FROM videos WHERE asset=a.id) codec"
-const fields = "a.id," + videoFields + ",taken,source,camera,lens,make,iso,focal,aperture,shutter,width,height,lat,lon,category,screenshot,thumb,preview,f.path,f.folder,f.size,f.public,f.description,f.alt"
+const fields = "a.id,a.hash," + videoFields + ",taken,source,camera,lens,make,iso,focal,aperture,shutter,width,height,lat,lon,category,screenshot,thumb,preview,f.path,f.folder,f.size,f.public,f.description,f.alt"
 
 func (g *Gallery) photos(q url.Values) ([]row, error) {
 	return g.photoRows(q, fields)
@@ -210,7 +221,11 @@ func (g *Gallery) photoRows(q url.Values, columns string) ([]row, error) {
 		order = "taken ASC NULLS LAST,a.id"
 	}
 	if around {
-		return g.neighbors(q, f, order)
+		merged, _, err := g.feedFilter(q, f)
+		if err != nil {
+			return nil, err
+		}
+		return g.neighbors(q, merged, order)
 	}
 	published := "f.public"
 	if !q.Has("folder") && q.Has("q") {
@@ -329,7 +344,11 @@ func (g *Gallery) timeline(q url.Values) ([]row, error) {
 	if q.Get("sort") == "oldest" {
 		direction = "ASC"
 	}
-	periods, e := g.read.query("SELECT substr(taken,1,7) period,"+count+" n,coalesce(min(a.id) FILTER(WHERE thumb=1),min(a.id)) cover"+f.sql+" GROUP BY 1 ORDER BY 1 "+direction+" NULLS LAST", f.args...)
+	merged, _, err := g.feedFilter(q, f)
+	if err != nil {
+		return nil, err
+	}
+	periods, e := g.read.query("SELECT substr(taken,1,7) period,"+count+" n,coalesce(min(a.id) FILTER(WHERE thumb=1),min(a.id)) cover"+merged.sql+" GROUP BY 1 ORDER BY 1 "+direction+" NULLS LAST", merged.args...)
 	if e != nil || len(periods) == 0 {
 		return periods, e
 	}
@@ -340,7 +359,7 @@ func (g *Gallery) timeline(q url.Values) ([]row, error) {
 // filtered order before using it. Direct links and changed libraries use rank.
 func (g *Gallery) neighbors(q url.Values, f filter, order string) ([]row, error) {
 	id, err := strconv.ParseInt(q.Get("around"), 10, 64)
-	if err != nil || id <= 0 {
+	if err != nil || id == 0 || id < 0 && q.Get("inbox") != "1" {
 		return nil, fmt.Errorf("invalid photo id")
 	}
 	if i := intParam(q, "offset", -1, 0, 10000000); i >= 0 {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {layout,periodTitle} from './.test/dates.js'
+import {layout,photoCenter,periodTitle} from './.test/dates.js'
 
 test('partial month rows and the undated section keep their viewer offsets at every zoom',()=>{
  const periods=[{period:'2026-10',n:43},{period:'2025-09',n:1},{period:null,n:3260}]
@@ -201,7 +201,7 @@ test('year labels sit above annual bars and leave the magnified lines clear',()=
  }
 })
 
-import {readRoute,galleryPath,pages,capturePosition,restorePosition,remember,recall,clearPositions} from './.test/navigation.js'
+import {allPhotosLink,personFilters,readRoute,galleryPath,pages,capturePosition,restorePosition,remember,recall,clearPositions} from './.test/navigation.js'
 test('gallery paths retain nested folder names, filters and viewer context',()=>{
  const folder='Public/Český Krumlov/100% #1? +&'
  const legacy=readRoute('/?page=Folders&'+new URLSearchParams({folder,q:'walk? +#'}))
@@ -387,4 +387,92 @@ test('swipes navigate only on deliberate one-finger horizontal movement at fit',
  zoom=true;send('touchstart',250);send('touchend',50)
  stop();zoom=false;send('touchstart',250);send('touchend',50)
  assert.deepEqual(moves,[1,-1])
+})
+
+import {compactSize,compactPages,photoAnchor,anchorTop,yearBadges} from './.test/dates.js'
+
+test('far zoom packs landscape rows across month and year boundaries',()=>{
+ const {cols,rowHeight}=compactSize(1205,22)
+ assert.deepEqual([cols,rowHeight],[55,13])
+ const periods=[{period:'2026-02',n:12},{period:'2026-01',n:50},{period:'2025-12',n:700},{period:null,n:25}]
+ const sheet=layout(periods,cols,rowHeight,0,true)
+ assert.equal(sheet.height,Math.ceil(787/55)*13)
+ const grid={...sheet,cols,height:rowHeight,heading:0}
+ for(let i=0;i<787;i++){
+  const y=(Math.floor(i/cols)+.4)*rowHeight
+  const p=photoAnchor(grid,(i%cols+.5)/cols,y)
+  const s=grid.sections.find(s=>s.period===p.period)
+  assert.equal(s.offset+p.index,i)
+  assert.ok(Math.abs(anchorTop(grid,p)-y)<.00001)
+  const normal={...layout(periods,7,172,64),cols:7,height:172,heading:64}
+  const dest=normal.sections.find(s=>s.period===p.period)
+  assert.ok(Math.abs(anchorTop(normal,p)-(dest.top+64+(Math.floor(p.index/7)+.4)*172))<.001)
+ }
+})
+test('year markers pin, yield to the next year, and label undated photos',()=>{
+ const sections=layout([{period:'2024-12',n:500},{period:'2025-01',n:1000},{period:null,n:100}],50,12,0,true).sections
+ assert.deepEqual(yearBadges(sections,40,90),[{label:'2024',top:40}])
+ assert.deepEqual(yearBadges(sections,100,170),[{label:'2025',top:120},{label:'2024',top:88}])
+ assert.deepEqual(yearBadges(sections,120,160),[{label:'2025',top:120}])
+ assert.equal(yearBadges(sections,360,400)[0].label,'Undated')
+})
+test('60k dense grid uses bounded stable pages without dropping or duplicating a row',()=>{
+ for(const z of [18,22,23,36,48]){
+  const {cols,rowHeight}=compactSize(1205,z)
+  for(const speed of [-12,0,12])for(const y of [0,500,4500,Math.ceil(60000/cols)*rowHeight-800]){
+   const pages=compactPages(60000,y,800,cols,rowHeight,speed)
+   assert.ok(pages.length<45)
+   assert.ok(pages[0].offset<=Math.floor(y/rowHeight)*cols)
+   assert.ok(pages.at(-1).offset+pages.at(-1).limit>=Math.min(60000,Math.ceil((y+800)/rowHeight)*cols))
+   pages.forEach(({offset,limit,column,top},i)=>{
+    assert.equal(offset%240,0)
+    assert.equal(top/rowHeight*cols+column,offset)
+    assert.ok(offset+limit<=60000)
+    if(i)assert.equal(offset,pages[i-1].offset+pages[i-1].limit)
+   })
+  }
+ }
+})
+
+test('face navigation opens the full timeline for the selected name',()=>{
+ const route=readRoute(galleryPath('Timeline',personFilters('Jo & Zoë')))
+ assert.equal(route.page,'Timeline')
+ assert.deepEqual(Object.fromEntries(route.params),{person:'Jo & Zoë',screenshot:'all'})
+ const unnamed=readRoute(galleryPath('Timeline',personFilters(123)))
+ assert.deepEqual(Object.fromEntries(unnamed.params),{face:'123',screenshot:'all'})
+})
+
+test('Show in All Photos consumes the target and drops the original filters',()=>{
+ const target=readRoute(allPhotosLink(123,false))
+ assert.equal(target.path,'/photos')
+ assert.equal(target.focus,123)
+ assert.equal(target.photo,undefined)
+ assert.equal(readRoute(target.path).focus,undefined)
+ const shot=readRoute(allPhotosLink(456,true))
+ assert.equal(shot.focus,456)
+ assert.equal(shot.path,'/photos?screenshot=all')
+ assert.equal(readRoute('/photos?focus=-1').focus,undefined)
+})
+
+test('All Photos targets the exact row across packed months, headings and undated items',()=>{
+ const periods=[{period:'2026-03',n:5},{period:'2025-02',n:7},{period:null,n:3}]
+ for(const order of [periods,[periods[1],periods[0],periods[2]]]){
+  for(const packed of [true,false]){
+   const heading=packed?0:64, height=packed?14:120, cols=4
+   const {sections}=layout(order,cols,height,heading,packed)
+   const grid={sections,cols,height,heading}
+   assert.equal(photoCenter(grid,0),heading+height/2)
+   assert.equal(photoCenter(grid,7),packed?1.5*height:2*heading+2.5*height)
+   assert.equal(photoCenter(grid,14),packed?3.5*height:3*heading+4.5*height)
+   assert.equal(photoCenter(grid,15),undefined)
+  }
+ }
+})
+
+test('inbox links preserve the temporary photo ID and Processing file identity',()=>{
+ const id=-4503599627370496
+ assert.equal(readRoute(galleryPath('Timeline',new URLSearchParams(),id)).photo,id)
+ assert.equal(readRoute(allPhotosLink(id,false)).focus,id)
+ const item='phone + #1.jpg|123:456:789'
+ assert.equal(readRoute(galleryPath('Processing',new URLSearchParams({item}))).params.get('item'),item)
 })

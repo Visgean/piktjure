@@ -54,10 +54,14 @@ func TestPreviewCacheAndBackfill(t *testing.T) {
 	}
 	check(100)
 	drain(t, g, "preview", "thumb")
-	for _, kind := range []string{"thumb", "preview"} {
+	for _, kind := range []string{"thumb", "cached-thumb", "preview"} {
 		response := get(kind, "")
+		freshness := "private, max-age=86400"
+		if kind == "preview" {
+			freshness = "private, max-age=300"
+		}
 		headers := response.Header()
-		if response.Code != 200 || headers.Get("Vary") != "Cookie" || !strings.Contains(headers.Get("Cache-Control"), "private, max-age=300") || headers.Get("ETag") == "" {
+		if response.Code != 200 || headers.Get("Vary") != "Cookie" || !strings.Contains(headers.Get("Cache-Control"), freshness) || headers.Get("ETag") == "" {
 			t.Fatal(response.Code, headers)
 		}
 		if kind == "preview" {

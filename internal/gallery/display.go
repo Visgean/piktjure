@@ -5,6 +5,9 @@ import (
 	"errors"
 )
 
+const minZoom = 18
+const maxZoom = 330
+
 func (g *Gallery) display() (row, error) {
 	prefs := row{"theme": "System", "mode": "All Photos", "direction": "newest", "zoom": 180, "hideScreenshots": true, "scrollSpeed": 2.5}
 	rows, e := g.read.query("SELECT value FROM settings WHERE key='display'")
@@ -34,7 +37,7 @@ func (g *Gallery) saveDisplay(p row) (row, error) {
 		return nil, errors.New("invalid hideScreenshots preference")
 	}
 	zoom, ok := p["zoom"].(float64)
-	if !ok || zoom < 36 || zoom > 330 || zoom != float64(int(zoom)) || len(p) != 6 {
+	if !ok || zoom < minZoom || zoom > maxZoom || zoom != float64(int(zoom)) || len(p) != 6 {
 		return nil, errors.New("invalid display settings or thumbnail size")
 	}
 	for key, choices := range map[string][]string{

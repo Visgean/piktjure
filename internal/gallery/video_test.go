@@ -104,7 +104,18 @@ func TestMovieWorkflow(t *testing.T) {
 	must(t, e)
 	item := list["items"].([]row)[0]
 	base := "review/image?path=inbox.mov&stamp=" + item.str("stamp")
-	_, e = jpeg.DecodeConfig(strings.NewReader(request(t, h, base)))
+	if item.str("media") != "video" || item.num("width") != 320 || item.num("height") != 180 || item["duration"] != m["duration"] || item.str("taken") != m.str("taken") {
+		t.Fatal(item)
+	}
+	cached := "review/cached-thumb?path=inbox.mov&stamp=" + item.str("stamp")
+	if request(t, h, cached) != request(t, h, "photos/"+id+"/thumb") {
+		t.Fatal("did not reuse indexed poster")
+	}
+	poster := request(t, h, base)
+	if request(t, h, cached+"&play=1") != poster {
+		t.Fatal("missing review poster")
+	}
+	_, e = jpeg.DecodeConfig(strings.NewReader(poster))
 	must(t, e)
 	if len(request(t, h, base+"&play=1&compatible=1")) == 0 {
 		t.Fatal("empty review video")

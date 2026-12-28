@@ -77,6 +77,7 @@ export type Album = {
   };
 };
 export type Status = {
+  inboxVersion?:string;
   queues: {
     kind: string;
     status: string;

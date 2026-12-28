@@ -3,9 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { api, useData, base, FullPhoto, Picture, post, type Photo, type Pick as SelectPhoto } from './api';
 import {Movie,useViewport,duration} from './video'
 import {usePhotoZoom,useSwipe} from './zoom'
-import {DeletionMark} from './review'
-import { galleryPath } from './navigation';
+import {DeletionMark,InboxControls,imageURL} from './review'
+import { allPhotosLink, galleryPath } from './navigation';
 type Detail = Photo & {
+  stamp:string; state:string;
   notes: {
     source: string;
     text: string;
@@ -68,6 +69,9 @@ function GalleryLink({href, open, children}: {href: string, open: () => void, ch
 }
 
 type Navigation = {
+  openProcessing: (item:string) => void;
+  openTimeline: (href:string) => void;
+  openPerson: (person: string | number) => void;
   openFolder: (folder: string) => void;
   openPlace: (place: string) => void;
   openMap: (lat: number, lon: number) => void;
@@ -101,6 +105,9 @@ export function Viewer({
   close,
   pick,
   index,
+  openProcessing,
+  openTimeline,
+  openPerson,
   openFolder,
   openPlace,
   openMap
@@ -133,17 +140,17 @@ export function Viewer({
   const ids=new Set([id])
   if(!idle)for(const delta of [1,-1,2,-2,3,-3]){
     const target=adjacent(delta)
-    if(target)ids.add(target.id)
+    if(target&&target.id>0)ids.add(target.id)
   }
   const viewport=useViewport(photoZoom.ref,id,ids)
   const path = 'photos/' + id;
   const {data: p, error} = useData<Detail>(path);
   const movie=p?.duration!=null
-  const raw = useData<Record<string, unknown>>(path + '/exif', info);
+  const raw = useData<Record<string, unknown>>(path + '/exif', info&&id>0);
   const [similar, loadSimilar] = useState(false);
   const related = useData<{
     id: number;
-  }[]>('similar?id=' + id, info && similar);
+  }[]>('similar?id=' + id, info && id>0 && similar);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
@@ -155,21 +162,31 @@ export function Viewer({
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
-  const matches=p?.locations.filter(l=>l.path.split('/').slice(0,-1).join('/')===params.get('folder'))
+  const timelineLink=allPhotosLink(id,p?.screenshot===1)
+  const inbox=id<0
+  const processingItem=p?.path+'|'+p?.stamp
+  const matches=p?.locations?.filter(l=>l.path.split('/').slice(0,-1).join('/')===params.get('folder'))
   const match=matches?.length===1?matches[0]:undefined
-  const f=match??p?.locations[0]
+  const f=match??p?.locations?.[0]
   return <div className="viewer" role="dialog" aria-label="Photograph">
  <div className="stage">
- <div className="viewbar"><button aria-label="Close photo" onClick={close}>✕</button><span>{f?.path.split('/').pop()}</span>{p&&<DeletionMark key={id} asset={id} file={p.locations.length===1?f:match}/>}<button aria-pressed={info} onClick={() => toggle(!info)}>Info</button></div>
+ <div className="viewbar"><button aria-label="Close photo" onClick={close}>✕</button><span>{inbox?p?.path:f?.path.split('/').pop()}</span>{p&&inbox?<InboxControls key={id} item={p} close={close}/>:p&&<DeletionMark key={id} asset={id} file={p.locations.length===1?f:match}/>}<button aria-pressed={info} onClick={() => toggle(!info)}>Info</button></div>
  <div ref={photoZoom.ref} className={'print ' + (zoom ? 'zoom' : '')}>
-   {movie&&viewport?<Movie key={id} url={base+path+'/video?'+viewport} poster={base+path+'/preview'}/>:!viewport?null:error && !p ? <p role="alert">Could not load photograph.</p> : Array.from(ids,asset=>
+   {movie&&viewport?<Movie key={id} url={inbox&&p?imageURL(p,false)+'&play=1':base+path+'/video?'+viewport} poster={base+path+'/preview'}/>:!viewport?null:error && !p ? <p role="alert">Could not load photograph.</p> : Array.from(ids,asset=>
      <Photograph viewport={viewport} key={asset} id={asset} active={asset===id} full={asset===id&&photoZoom.full} zoom={asset===id?photoZoom.size:undefined}/>)}
  </div>
  {adjacent(-1)&&<button aria-label="Previous photo" className="prev" onClick={()=>go(-1)}>‹</button>}
  {adjacent(1)&&<button aria-label="Next photo" className="next" onClick={()=>go(1)}>›</button>}
  </div>
- {info && p && <aside key={id}><h3>{f?.description || f?.alt || f?.path.split('/').pop()}</h3>
+ {info&&inbox&&p&&<aside key={id}><h3>{p.path}</h3>
+ <p>{p.taken?.replace('T',' ')||'Undated'} · Processing</p>
+ <p><GalleryLink href={galleryPath('Processing',new URLSearchParams({item:processingItem}))} open={()=>openProcessing(processingItem)}>Open in Processing</GalleryLink></p>
+ <p>{p.state==='green'?'Keep':'Unreviewed'}</p>
+ <GalleryLink href={timelineLink} open={()=>openTimeline(timelineLink)}>Show in All Photos</GalleryLink>
+ </aside>}
+ {info && !inbox && p && <aside key={id}><h3>{f?.description || f?.alt || f?.path.split('/').pop()}</h3>
  <p>{p.taken?.replace('T', ' ') ?? 'Undated'}{p.source==='filename'&&<small> · Estimated from filename</small>}</p>
+ <GalleryLink href={timelineLink} open={()=>openTimeline(timelineLink)}>Show in All Photos</GalleryLink>
  {p.duration!=null&&<p>Video · {duration(p.duration)} · {p.codec}</p>}
  {p.paired&&<button onClick={()=>pick(p.paired!)}>{movie?'Open paired photo':'Open paired video'}</button>}
  {p.screenshot===1&&<p>Screenshot</p>}
@@ -199,19 +216,21 @@ export function Viewer({
  {p.faces.map(face => {
         const [x, y, w, h] = (JSON.parse(face.box) as number[]);
         const side = Math.max(w, h * p.height / p.width, .03) * 1.5;
-        return <button className="face" key={face.id} onClick={() => {
-          const name = prompt('Person name', face.name);
-          if (name !== null) post('faces/name', {
-            id: face.id,
-            name
-          });
-        }}>
+        return <div className="face-row" key={face.id}>
+          <button className="face" onClick={() => openPerson(face.name || face.id)}
+            aria-label={face.name ? 'View photos of ' + face.name : 'Find photos of this person'}>
  <span><img src={base + path + '/thumb'} style={{
               width: 100 / side + '%',
               left: (.5 - (x + w / 2) / side) * 100 + '%',
               top: (.5 - (y + h / 2) * p.height / p.width / side) * 100 + '%'
             }} alt="" /></span>
- {face.name || 'Name face'}{face.name && !face.confirmed ? ' · Suggested' : ''}</button>;
+            {face.name || 'Find this person'}{face.name && !face.confirmed ? ' · Suggested' : ''}
+          </button>
+          <button className="person-link" onClick={() => {
+            const name = prompt('Person name', face.name);
+            if (name !== null) post('faces/name', {id: face.id, name});
+          }}>{face.name ? 'Rename' : 'Assign'}</button>
+        </div>;
       })}
  <button onClick={() => loadSimilar(!similar)}>Similar photos</button>
  {similar && related.data?.length === 0 && <p>No image embeddings available.</p>}

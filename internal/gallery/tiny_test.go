@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,4 +68,43 @@ func TestGridThumbnails(t *testing.T) {
 	must(t, e)
 	drain(t, g, "tiny")
 	assertGrid()
+}
+
+func TestGridBrowserCache(t *testing.T) {
+	g, e := Open(fixture(t))
+	must(t, e)
+	defer g.Close()
+	must(t, g.Scan())
+	drain(t, g, "metadata", "thumb")
+	h := g.routes(nil)
+	fetch := func(path, tag string, status int) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", prefix+"photos?"+path, nil)
+		if tag != "" {
+			r.Header.Set("If-None-Match", tag)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		current := w.Header().Get("ETag")
+		if w.Code != status || current == "" || w.Header().Get("Cache-Control") != "private, no-cache" || w.Header().Get("Vary") != "Cookie" {
+			t.Fatalf("%s: %d %v", path, w.Code, w.Header())
+		}
+		if status == 304 && (w.Body.Len() != 0 || tag != current) {
+			t.Fatal("unexpected response on cache hit")
+		}
+		if status == 200 && (current == tag || !json.Valid(w.Body.Bytes())) {
+			t.Fatal("invalid grid response")
+		}
+		return current
+	}
+	for _, path := range []string{"grid=1", "grid=cached&compact=1", "grid=cached"} {
+		tag := fetch(path, "", 200)
+		fetch(path, tag, 304)
+		must(t, g.write.exec("UPDATE files SET description=? WHERE active=1", path))
+		next := fetch(path, tag, 200)
+		must(t, os.Remove(g.cache("1", "tiny")))
+		miss := fetch(path, next, 200)
+		must(t, g.backfillTiny(context.Background(), "1"))
+		fetch(path, miss, 200)
+	}
 }

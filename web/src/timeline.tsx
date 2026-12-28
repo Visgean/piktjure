@@ -1,10 +1,11 @@
-import {memo,useMemo,useLayoutEffect, useRef, useState} from 'react'
+import {createContext,useContext,memo,useMemo,useLayoutEffect, useRef, useState} from 'react'
 import {duration} from './video'
 import {usePinch} from './zoom'
 import {selectFocused,useSelection} from './selection'
-import {Picture, useData, type Photo, type Pick as SelectPhoto} from './api'
+import {useQuery} from '@tanstack/react-query'
+import {api, base, Picture, useData, type Photo, type Pick as SelectPhoto} from './api'
 
-import {wheelDistance,scrollVelocity,gridWindow,gridPages,gridSize,zoomPosition,layout,anchor,count,months,periodTitle,type Section,type Period,type Mode} from './dates'
+import {wheelDistance,scrollVelocity,gridWindow,gridPages,gridSize,photoAnchor,photoCenter,anchorTop,compactPages,compactSize,compactZoom,yearBadges,minZoom,maxZoom,layout,anchor,count,months,periodTitle,type Section,type Period,type Mode} from './dates'
 
 import {useMeasuredGrid} from './position'
 import {DateRail} from './rail'
@@ -52,32 +53,37 @@ export function timelineWheel(main:HTMLElement,speed:number){
 
 type GridProps = {
  query:string, total:number, pick:SelectPhoto, zoom:number,onZoom:(value:number)=>void,
- packed?:boolean, periods?:Period[], jump?:string, onJump?:()=>void
+ packed?:boolean, periods?:Period[], jump?:string|number, onJump?:()=>void
 }
 export function Grid({query,total,pick,zoom,onZoom,packed=false,periods,jump,onJump}:GridProps){
  const ref=useRef<HTMLDivElement>(null)
  const [size,resize]=useState({width:0,y:0,height:0,bar:0,origin:0})
  const [speed,setSpeed]=useState<number|null>(null)
+ const mounted=useMemo(()=>new Map<number,string>(),[query])
+ const [highlight,setHighlight]=useState<number>()
+ const target=typeof jump==='number'?jump:undefined
+ const nearby=useData<{id:number,idx:number}[]>('photos?'+query+'&around='+target,!!target,'high')
+ const index=nearby.data?.find(p=>p.id===target)?.idx
+ const compact=!!periods&&zoom<=compactZoom
+ packed=packed||compact
  const heading=periods&&!packed?64:0
- const {cols,rowHeight}=gridSize(size.width,zoom)
+ const {cols,rowHeight}=compact?compactSize(size.width,zoom):gridSize(size.width,Math.max(36,zoom))
  const {sections,height}=useMemo(()=>layout(periods??[{period:null,n:total,cover:0}],cols,rowHeight,heading,packed),[periods,total,cols,rowHeight,heading,packed])
  // Retain one photo throughout a pinch, including across column changes.
  const pinch=useRef<{period:string|null,index:number,part:number,y:number,value:number,until:number}|null>(null)
  usePinch(ref,(factor,x,y,start)=>{
   const rect=ref.current!.getBoundingClientRect()
   if(start||!pinch.current){
-   const col=Math.max(0,Math.min(cols-1,Math.floor((x-rect.left)/rowHeight)))
-   const index=Math.floor((y-rect.top)/rowHeight)*cols+col
-   const section=sections.find(s=>packed?s.offset+s.n>index:s.top+s.height>y-rect.top)
-   if(!section)return
-   const row=Math.max(0,(y-rect.top-section.top-heading)/rowHeight)
-   pinch.current={period:section.period,index:Math.max(0,Math.min(section.n-1,Math.floor(row)*cols+col-(section.firstCol??0))),part:row%1,y,value:zoom,until:0}
+   const hit=photoAnchor({sections,cols,height:rowHeight,heading},(x-rect.left)/rect.width,y-rect.top)
+   if(!hit)return
+   pinch.current={...hit,y,value:zoom,until:0}
   }
   const pos=pinch.current
   pos.y=y
   pos.until=performance.now()+240
-  pos.value=Math.min(330,Math.max(36,pos.value*factor))
-  if(Math.round(pos.value)!==zoom)onZoom(Math.round(pos.value))
+  const last=Math.round(pos.value)
+  pos.value=Math.min(maxZoom,Math.max(minZoom,pos.value*factor))
+  if(Math.round(pos.value)!==last)onZoom(Math.round(pos.value))
  })
  const geometry=useMemo(()=>periods&&size.width?{sections,cols,rowHeight,heading,origin:size.origin}:undefined,
   [periods,sections,cols,rowHeight,heading,size.origin,size.width])
@@ -122,18 +128,23 @@ export function Grid({query,total,pick,zoom,onZoom,packed=false,periods,jump,onJ
  const previous=useRef<{cols:number,height:number,sections:Section[],heading:number,totalHeight:number}|null>(null)
  // Virtualize around the target position immediately, before the layout
  // effect adjusts scrollTop. This keeps the visible image nodes mounted.
+ const center=useRef<{hit:ReturnType<typeof photoAnchor>,until:number}>({hit:undefined,until:0})
  const before=previous.current
  let windowY=size.y
- const reflow=before&&size.y+size.bar>=0&&size.y+size.bar<before.totalHeight&&(before.cols!==cols||before.height!==rowHeight||before.heading!==heading)
+ const reflow=before&&size.y+size.height>0&&size.y+size.bar<before.totalHeight&&(before.cols!==cols||before.height!==rowHeight||before.heading!==heading)
+ let centerHit:ReturnType<typeof photoAnchor>
  if(reflow&&before){
   const pos=pinch.current
-  const section=pos&&pos.until>performance.now()?sections.find(s=>s.period===pos.period):undefined
-  if(pos&&section){
-   windowY=section.top+heading+(Math.floor((pos.index+(section.firstCol??0))/cols)+pos.part)*rowHeight-pos.y+(ref.current?.closest('main')?.getBoundingClientRect().top??0)
-  }else{
-   windowY=zoomPosition(before,sections,size.y+size.bar,cols,rowHeight)-size.bar
+  const gesture=pos&&pos.until>performance.now()&&Math.round(pos.value)===zoom?pos:null
+  const middle=(size.height+size.bar)/2
+  if(!gesture){
+   centerHit=center.current.until>performance.now()?center.current.hit:photoAnchor(before,.5,size.y+middle)
   }
-  windowY=Math.max(0,Math.min(windowY,Math.max(0,height-size.height)))
+  const hit=gesture??centerHit
+  const target=hit&&anchorTop({sections,cols,heading,height:rowHeight},hit)
+  const screenY=gesture?gesture.y-(ref.current?.closest('main')?.getBoundingClientRect().top??0):middle
+  if(target!==undefined)windowY=target-screenY
+  windowY=Math.max(-size.bar,Math.min(windowY,Math.max(-size.bar,height-size.height)))
  }
  useLayoutEffect(()=>{
   if(!size.width)return
@@ -141,20 +152,57 @@ export function Grid({query,total,pick,zoom,onZoom,packed=false,periods,jump,onJ
   const bar=main.querySelector('header')!.offsetHeight
   const start=main.getBoundingClientRect().top+bar-el.getBoundingClientRect().top
   previous.current={cols,height:rowHeight,sections,heading,totalHeight:height}
-  if(jump){
+  if(target){
+   if(nearby.isPending)return
+   const middle=index===undefined?undefined:photoCenter({sections,cols,height:rowHeight,heading},index)
+   if(middle===undefined){
+    onJump?.()
+    alert('Could not locate this photo in All Photos.')
+    return
+   }
+   main.scrollTop+=middle-start-(main.clientHeight-bar)/2
+   const y=main.getBoundingClientRect().top-el.getBoundingClientRect().top
+   resize(old=>({...old,y,bar}))
+   setHighlight(target)
+   onJump?.()
+  }else if(jump){
    const dest=sections.find(s=>anchor(s.period)===jump)
    if(dest){main.scrollTop+=dest.top-start;onJump?.()}
   }else if(reflow){
+   center.current={hit:centerHit,until:centerHit?performance.now()+260:0}
    main.scrollTop+=windowY+bar-start
    const y=main.getBoundingClientRect().top-el.getBoundingClientRect().top
    resize(old=>({...old,y,bar}))
   }
- },[size.width,cols,rowHeight,jump,periods,heading])
+ },[size.width,cols,rowHeight,jump,periods,heading,index,nearby.isPending])
+
+ useLayoutEffect(()=>{
+  if(!highlight)return
+  const grid=ref.current!
+  // The target may be in a virtual page that has not arrived yet.
+  const observer=new MutationObserver(locate)
+  function locate(){
+   const tile=grid.querySelector<HTMLElement>('.frame[data-photo="'+highlight+'"]')
+   if(!tile)return
+   observer.disconnect()
+   tile.focus({preventScroll:true})
+   tile.animate([{outline:'3px solid #269aff',outlineOffset:'-3px',offset:0},
+    {outline:'3px solid #269aff',outlineOffset:'-3px',offset:.75},
+    {outline:'3px solid transparent',outlineOffset:'-3px'}],2600)
+   setHighlight(undefined)
+  }
+  observer.observe(grid,{childList:true,subtree:true})
+  const timeout=window.setTimeout(()=>setHighlight(undefined),10000)
+  locate()
+  return ()=>{observer.disconnect();clearTimeout(timeout)}
+ },[highlight])
  const {low,high,renderLow,renderHigh,predictedTop,predictedBottom}=
   gridWindow(windowY,size.height,cols,rowHeight,speed??0)
- return <div ref={ref} className={'grid'+(rowHeight<90?' dense':'')+(withRail?' with-rail':'')} style={{height}}>
+ return <MountedTiles.Provider value={mounted}><div ref={ref} className={'grid'+(rowHeight<90?' dense':'')+(withRail?' with-rail':'')} style={{height}}>
   {withRail&&railHeight>100&&height>railHeight+34&&<DateRail sections={sections} height={railHeight} start={size.y+size.bar} seek={seek}/>}
-  {!!size.width&&sections.map(s=>{
+  {compact&&!!size.width&&<CompactGrid query={query} total={total} pick={pick} cols={cols} height={rowHeight}
+    sections={sections} y={windowY} viewport={size.height} bar={size.bar} speed={speed??0}/>}
+  {!compact&&!!size.width&&sections.map(s=>{
    if(s.top+s.height<low||s.top>high)return null
    const blocks=[]
    const params=new URLSearchParams(query)
@@ -177,18 +225,95 @@ export function Grid({query,total,pick,zoom,onZoom,packed=false,periods,jump,onJ
     {blocks}
    </section>
   })}
- </div>
+ </div></MountedTiles.Provider>
 }
 
 type PickGridPhoto=Pick<Photo,'duration'|'path'|'id'|'description'|'alt'|'taken'|'camera'>&{tiny?:string;label?:string;stamp:string}
+
+// Reuse complete batches when virtual pages remount. A page missing
+// thumbnails should pick up newly generated images on the next visit.
+function useGridPage(path:string,priority:RequestPriority='auto'){
+ return useQuery({
+  queryKey:[path],
+  queryFn:({signal})=>api<PickGridPhoto[]>(path,undefined,signal,priority),
+  staleTime:query=>query.state.data?.every(photo=>photo.tiny)?300_000:15_000
+ })
+}
+
+// At the threshold the normal per-month pages and the overview pages
+// have different boundaries. Carry visible pixels across that one remount.
+// Never enable actions on placeholders before the fresh page confirms IDs.
+const MountedTiles=createContext<Map<number,string>|null>(null)
+function useTileBridge(path:string,offset:number,data:PickGridPhoto[]|undefined,column:number){
+ const mounted=useContext(MountedTiles)!
+ const placeholder=useMemo(()=>{
+  if(data||!mounted.size)return null
+  const length=Number(new URLSearchParams(path.slice(path.indexOf('?')+1)).get('limit'))
+  const images=Array.from({length},(_,i)=>mounted.get(offset+i))
+  if(!images.some(Boolean))return null
+  return images.map((src,i)=><span key={i} className="frame" aria-hidden="true"
+   style={i===0?{gridColumnStart:'var(--first, '+(column+1)+')'}:undefined}>
+   {src&&<img src={'data:image/jpeg;base64,'+src} alt=""/>}
+  </span>)
+ },[mounted,path,offset,data])
+ useLayoutEffect(()=>{
+  if(!data)return
+  data.forEach((p,i)=>{if(p.tiny)mounted.set(offset+i,p.tiny)})
+  return ()=>data.forEach((_,i)=>mounted.delete(offset+i))
+ },[mounted,offset,data])
+ return placeholder
+}
+
+function CompactGrid({query,total,pick,cols,height,sections,y,viewport,bar,speed}:{
+ query:string,total:number,pick:SelectPhoto,cols:number,height:number,sections:Section[],y:number,viewport:number,bar:number,speed:number
+}){
+ const params=new URLSearchParams(query)
+ params.set('grid','cached')
+ params.set('compact','1')
+ const pages=compactPages(total,y,viewport,cols,height,speed)
+ const start=Math.max(0,y+bar+8)
+ return <div className="compact-grid">
+  {pages.map(page=>{
+   params.set('offset',String(page.offset))
+   params.set('limit',String(page.limit))
+   return <div key={page.offset} className="block" style={{top:page.top,gridTemplateColumns:'repeat('+cols+',minmax(0,1fr))',gridAutoRows:height,'--first':page.column+1} as React.CSSProperties}>
+    <CompactTiles path={'photos?'+params} offset={page.offset} pick={pick}/>
+   </div>
+  })}
+  {yearBadges(sections,start,y+viewport+32).map(b=>
+   <span key={b.label} className="year-badge" style={{top:b.top}}>{b.label}</span>)}
+ </div>
+}
+
+// Reflow a whole page with grid CSS, without diffing thousands of images
+// per frame. Unmounting a distant page aborts its in-flight request.
+const CompactTiles=memo(function CompactTiles({path,offset,pick}:{path:string,offset:number,pick:SelectPhoto}){
+ const photos=useGridPage(path)
+ const placeholder=useTileBridge(path,offset,photos.data,0)
+ const selection=useSelection()
+ if(!photos.data&&!photos.error)return placeholder
+ if(photos.error)return <span role="alert">{photos.error.message}</span>
+ return <>{photos.data?.map((p,i)=>{
+  const file=p.id<0?{source:'inbox' as const,path:p.path,stamp:p.stamp}:{asset:p.id,path:p.path,stamp:p.stamp}
+  return <button key={p.id+':'+p.path} className="frame" data-photo={p.id} data-mark={p.label||undefined}
+   aria-label={p.description||p.alt||p.path} title={p.path} aria-pressed={selection.has(file)}
+   onKeyDown={e=>selectFocused(e,file,selection)}
+   onClick={e=>e.ctrlKey||e.metaKey?selection.toggle(file):pick(p.id,offset+i)}>
+   {p.id<0&&!p.tiny&&<><span className="inbox-placeholder" title="Processing">↓</span>
+    <img className="mini" loading="lazy" decoding="async" alt="" src={base+'photos/'+p.id+'/cached-thumb'} onError={e=>e.currentTarget.removeAttribute('src')}/></>}
+   {p.tiny&&<img src={'data:image/jpeg;base64,'+p.tiny} alt="" decoding="async"/>}
+  </button>
+ })}</>
+})
 
 const Block=memo(function Block({path,pick,offset,column,cols,top,height,upgrade,renderTiles,priority}:{
  column:number,upgrade:boolean,renderTiles:boolean,priority:RequestPriority,
  path:string,pick:SelectPhoto,offset:number,cols:number,top:number,height:number
 }){
  // The query stays subscribed as it approaches the viewport. Removing a
- // distant block aborts its fetch through useData's AbortSignal.
- const photos=useData<PickGridPhoto[]>(path,true,priority)
+ // distant block aborts its fetch through its AbortSignal.
+ const photos=useGridPage(path,priority)
+ const placeholder=useTileBridge(path,offset,photos.data,column)
  const selection=useSelection()
  const block=useRef<HTMLDivElement>(null)
  const [large,setLarge]=useState<Set<string>>(()=>new Set())
@@ -221,17 +346,17 @@ const Block=memo(function Block({path,pick,offset,column,cols,top,height,upgrade
  if(!renderTiles)return null
  const sharp=sharpPath===path
  return <div ref={block} className="block" style={{top,gridTemplateColumns:'repeat('+cols+',minmax(0,1fr))',gridAutoRows:height-2}}>
-  {photos.error&&<p>{photos.error.message}</p>}
+  {photos.error?<p>{photos.error.message}</p>:placeholder}
   {photos.data?.map((p,i)=>{
    const title=p.description||p.alt||p.path.split('/').pop()
-   const file={asset:p.id,path:p.path,stamp:p.stamp}
-   return <button style={i===0?{gridColumnStart:column+1}:undefined} aria-pressed={selection.has(file)} onKeyDown={e=>selectFocused(e,file,selection)} className="frame" data-mark={p.label} data-photo={p.id} key={p.path} onClick={e=>e.ctrlKey||e.metaKey?selection.toggle(file):pick(p.id,i+offset)}
+   const file=p.id<0?{source:'inbox' as const,path:p.path,stamp:p.stamp}:{asset:p.id,path:p.path,stamp:p.stamp}
+   return <button style={i===0?{gridColumnStart:column+1}:undefined} aria-pressed={selection.has(file)} onKeyDown={e=>selectFocused(e,file,selection)} className="frame" data-mark={p.label||undefined} data-photo={p.id} key={p.id+':'+p.path} onClick={e=>e.ctrlKey||e.metaKey?selection.toggle(file):pick(p.id,i+offset)}
      title={p.path} aria-label={title}>
     {p.tiny&&<img className="mini" src={'data:image/jpeg;base64,'+p.tiny} alt="" decoding="async"/>}
-    {(sharp||!p.tiny)&&<Picture key={p.tiny?"detail":"thumb"} id={p.id} lazy detail={!!p.tiny}/>}
-    {large.has(String(p.id))&&<Picture key="large" id={p.id} detail large viewport="edge=960" prefetch/>}
+    {(!p.tiny||sharp&&p.id>0)&&<Picture key={p.tiny?"detail":"thumb"} id={p.id} lazy detail={!!p.tiny}/>}
+    {p.id>0&&large.has(String(p.id))&&<Picture key="large" id={p.id} detail large viewport="edge=960" prefetch/>}
     {p.duration!=null&&<span className="movie-badge">▶ {duration(p.duration)}</span>}
-    <span className="caption">{p.description||p.taken?.slice(0,10)||'Undated'}<small>{p.camera}</small></span>
+    <span className="caption">{p.description||p.taken?.slice(0,10)||'Undated'}<small>{p.id<0?'Processing':p.camera}</small></span>
    </button>
   })}
  </div>

@@ -1,6 +1,6 @@
 import {useLayoutEffect,useRef,useState} from 'react'
 import {api} from './api'
-import {modes,type Mode} from './dates'
+import {modes,type Mode,minZoom,maxZoom} from './dates'
 
 const themes=['Light','Dark','System'] as const
 export type Display={
@@ -23,9 +23,13 @@ export function useDisplay(initial:Display){
  },[display.theme])
  // Coalesce slider changes during a write and keep responses in order.
  const delay=useRef<number|undefined>(undefined)
+ const frame=useRef(0)
+ useLayoutEffect(()=>()=>cancelAnimationFrame(frame.current),[])
  function change(patch:Partial<Display>){
   current.current={...current.current,...patch}
-  set(current.current)
+  if(patch.zoom!==undefined){
+   if(!frame.current)frame.current=requestAnimationFrame(()=>{frame.current=0;set(current.current)})
+  }else set(current.current)
   pending.current=current.current
   window.clearTimeout(delay.current)
   if(patch.zoom!==undefined)delay.current=window.setTimeout(save,180)
@@ -46,11 +50,11 @@ export function useDisplay(initial:Display){
 }
 
 export function Zoom({zoom,change}:{zoom:number,change:Change}){
- const step=(delta:number)=>change({zoom:Math.min(330,Math.max(36,zoom+delta))})
+ const step=(delta:number)=>change({zoom:Math.min(maxZoom,Math.max(minZoom,zoom+delta))})
  return <div className="zoom-control">
-  <button aria-label="Smaller thumbnails" disabled={zoom<=36} onClick={()=>step(-24)}>−</button>
-  <input aria-label="Thumbnail size" type="range" min="36" max="330" value={zoom} onChange={e=>change({zoom:Number(e.target.value)})}/>
-  <button aria-label="Larger thumbnails" disabled={zoom>=330} onClick={()=>step(24)}>+</button>
+  <button aria-label="Smaller thumbnails" disabled={zoom<=minZoom} onClick={()=>step(zoom<=48?-4:-24)}>−</button>
+  <input aria-label="Thumbnail size" type="range" min={minZoom} max={maxZoom} value={zoom} onChange={e=>change({zoom:Number(e.target.value)})}/>
+  <button aria-label="Larger thumbnails" disabled={zoom>=maxZoom} onClick={()=>step(zoom<48?4:24)}>+</button>
  </div>
 }
 

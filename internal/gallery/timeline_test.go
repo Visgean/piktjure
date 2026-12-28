@@ -99,3 +99,23 @@ func TestDisplayPreferences(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDisplayZoomBounds(t *testing.T) {
+	g, err := Open(fixture(t))
+	must(t, err)
+	defer g.Close()
+	for _, zoom := range []float64{17, 18, 22, 35.5, 36, 330, 331} {
+		_, err = g.saveDisplay(row{"zoom": zoom, "theme": "System", "mode": "All Photos", "direction": "newest"})
+		valid := zoom >= 18 && zoom <= 330 && zoom == float64(int(zoom))
+		if (err == nil) != valid {
+			t.Fatalf("zoom %v: %v", zoom, err)
+		}
+	}
+	paths := specification()["paths"].(row)
+	op := paths["/display"].(row)["post"].(row)
+	schema := op["requestBody"].(row)["content"].(row)["application/json"].(row)["schema"].(row)
+	zoom := schema["properties"].(row)["zoom"].(row)
+	if zoom["minimum"] != 18 || zoom["maximum"] != 330 {
+		t.Fatal(zoom)
+	}
+}
